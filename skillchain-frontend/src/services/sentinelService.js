@@ -28,6 +28,7 @@ export const cancelRequest = (id) => api.post(`/api/consent/requests/${id}/cance
 export const redeemPresentation = (presentation_token) =>
   api.post('/api/consent/presentations/redeem', { presentation_token })
 export const createSelfShareQR = (payload) => api.post('/api/consent/self-share', payload)
+export const createDocumentShareQR = (payload) => api.post('/api/consent/self-share-document', payload)
 export const redeemPublicPresentation = (presentation_token) =>
   api.post('/api/consent/presentations/redeem-public', { presentation_token })
 export const getConsentHistory = () => api.get('/api/consent/history')

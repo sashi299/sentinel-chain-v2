@@ -53,9 +53,13 @@ export const AuthProvider = ({ children }) => {
     setUser(userData)
   }
 
-  const logout = () => {
-    if (isFirebaseMode()) {
-      authAPI.post('/api/auth/logout').catch(() => {})
+  const logout = async () => {
+    try {
+      if (isFirebaseMode()) {
+        await authAPI.post('/api/auth/logout')
+      }
+    } catch {
+      // Ignore logout API error and clear local state anyway
     }
     localStorage.removeItem('token')
     localStorage.removeItem('demoMode')

@@ -880,6 +880,64 @@ export async function firebaseAxiosAdapter(config) {
       })
     }
 
+    // ---- DIRECT CITIZEN UPLOADED-DOCUMENT SHARE (1x Scannable QR — SHA-256 Proof Only) ----
+    if (method === 'POST' && path === '/api/consent/self-share-document') {
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const docId = String(body.document_id || '').trim()
+      if (!docId) throw makeAxiosError(config, 400, 'document_id is required.')
+      const dSnap = await getDoc(doc(fbDb, 'sc2_documents', docId))
+      if (!dSnap.exists() || dSnap.data().owner_user_id !== fbUser.uid) {
+        throw makeAxiosError(config, 404, 'Document not found in your wallet.')
+      }
+      const d = dSnap.data()
+      if (d.is_deleted) throw makeAxiosError(config, 410, 'Document has been deleted.')
+
+      const disclosed = {
+        document_title: String(d.title || d.original_filename || d.filename || 'Uploaded Document').slice(0, 120),
+        filename: String(d.original_filename || d.filename || 'document').slice(0, 120),
+        document_type: String(d.document_type || 'document').slice(0, 60),
+        sha256_hash: String(d.sha256_hash || ''),
+        size_kb: `${Math.max(1, Math.round((d.size_bytes || 0) / 1024))} KB`,
+        verification_status: 'UNVERIFIED_UPLOAD',
+      }
+
+      const rawToken = randomToken(32)
+      const tokenHash = await sha256Hex(rawToken)
+      const ttlMin = Math.min(60, Math.max(1, Number(body.presentation_ttl_minutes || 10)))
+      const expiresAt = new Date(Date.now() + ttlMin * 60000).toISOString()
+      const presId = uuid()
+      const pres = {
+        presentation_id: presId,
+        token_hash: tokenHash,
+        holder_user_id: fbUser.uid,
+        verifier_org_id: 'public_self_share',
+        disclosed_claims: disclosed,
+        disclosure_mode: 'document_self_share_1x_qr',
+        max_uses: 1,
+        use_count: 0,
+        revoked: false,
+        expires_at: expiresAt,
+        last_used_at: null,
+        created_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_presentation_tokens', tokenHash), pres)
+
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://sentinel-chain-v2.vercel.app'
+      const qrPayload = `${origin}/verify?token=${rawToken}`
+      const qrB64 = await generateQrPngBase64(qrPayload)
+      await writeAudit(fbUser.uid, 'DOCUMENT_SHARE_QR_CREATED', { document_id: docId, sha256_hash: d.sha256_hash, expires_at: expiresAt })
+
+      return makeAxiosResponse(config, 200, {
+        presentation_id: presId,
+        presentation_token: rawToken,
+        qr_payload: qrPayload,
+        qr_code_base64: qrB64,
+        disclosed_claim_keys: Object.keys(disclosed),
+        disclosure_mode: pres.disclosure_mode,
+        expires_at: expiresAt,
+      })
+    }
+
     // ---- PUBLIC 1x QR REDEEM (Anyone scanning /verify?token=... — atomic single-use!) ----
     if (method === 'POST' && path === '/api/consent/presentations/redeem-public') {
       const rawToken = String(body.presentation_token || '').trim()
@@ -904,6 +962,30 @@ export async function firebaseAxiosAdapter(config) {
         }
         tx.update(pRef, { use_count: pres.use_count + 1, last_used_at: nowIso() })
       })
+
+      if (!pres.credential_id) {
+        const docHash = pres.disclosed_claims?.sha256_hash || ''
+        return makeAxiosResponse(config, 200, {
+          credential_id: null,
+          verification: {
+            outcome: 'DOCUMENT_HASH_VERIFIED',
+            reason: 'Uploaded document SHA-256 proof verified (self-uploaded file — NOT yet signed by an authorized issuer).',
+            chain_status: 'NOT_ANCHORED',
+            checks: {},
+          },
+          disclosed_claims: pres.disclosed_claims,
+          disclosure_mode: pres.disclosure_mode,
+          token_sha256_hash: tokenHash,
+          transfer_payload_sha256: await sha256Hex(canonicalJson(pres.disclosed_claims)),
+          commitment_hash: docHash ? `0x${docHash}` : null,
+          source_document_sha256: docHash || null,
+          chain_status: 'NOT_ANCHORED',
+          schema_id: 'uploaded_document_proof',
+          issuer_name: 'Self-Uploaded Citizen Document (Unverified)',
+          valid_until: pres.expires_at,
+          uses_remaining: 0,
+        })
+      }
 
       const vcSnap = await getDoc(doc(fbDb, 'sc2_credentials', pres.credential_id))
       if (!vcSnap.exists()) throw makeAxiosError(config, 404, 'Referenced credential unavailable.')
@@ -954,6 +1036,34 @@ export async function firebaseAxiosAdapter(config) {
         }
         tx.update(pRef, { use_count: pres.use_count + 1, last_used_at: nowIso() })
       })
+
+      if (!pres.credential_id) {
+        const docHash = pres.disclosed_claims?.sha256_hash || ''
+        await writeAudit(fbUser.uid, 'PRESENTATION_REDEEMED', { presentation_id: pres.presentation_id, outcome: 'DOCUMENT_HASH_VERIFIED' }, null, org.org_id)
+        return makeAxiosResponse(config, 200, {
+          credential_id: null,
+          verification: {
+            outcome: 'DOCUMENT_HASH_VERIFIED',
+            reason: 'Uploaded document SHA-256 proof verified (self-uploaded file — NOT yet signed by an authorized issuer).',
+            chain_status: 'NOT_ANCHORED',
+            checks: {},
+          },
+          disclosed_claims: pres.disclosed_claims,
+          disclosure_mode: pres.disclosure_mode,
+          token_sha256_hash: tokenHash,
+          transfer_payload_sha256: await sha256Hex(canonicalJson(pres.disclosed_claims)),
+          commitment_hash: docHash ? `0x${docHash}` : null,
+          source_document_sha256: docHash || null,
+          chain_status: 'NOT_ANCHORED',
+          chain_check: 'NOT_ANCHORED',
+          chain_tx_hash: null,
+          explorer_url: null,
+          schema_id: 'uploaded_document_proof',
+          issuer_name: 'Self-Uploaded Citizen Document (Unverified)',
+          valid_until: pres.expires_at,
+          uses_remaining: Math.max(0, pres.max_uses - (pres.use_count + 1)),
+        })
+      }
 
       const vcSnap = await getDoc(doc(fbDb, 'sc2_credentials', pres.credential_id))
       if (!vcSnap.exists()) throw makeAxiosError(config, 404, 'Referenced credential unavailable.')

@@ -11,6 +11,7 @@ import {
   approveRequest,
   denyRequest,
   createSelfShareQR,
+  createDocumentShareQR,
   getConsentHistory,
 } from '../services/sentinelService'
 
@@ -118,6 +119,22 @@ export default function WalletPage() {
       await refresh()
     } catch (err) {
       setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Could not generate 1× QR code.')
+    }
+  }
+
+  const handleGenerateDocQR = async (doc) => {
+    setError('')
+    try {
+      const { data } = await createDocumentShareQR({
+        document_id: doc.document_id,
+        presentation_ttl_minutes: 10,
+      })
+      setActiveQR(data)
+      setCopied(false)
+      await refresh()
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    } catch (err) {
+      setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Could not generate 1× QR code for this document.')
     }
   }
 
@@ -308,7 +325,10 @@ export default function WalletPage() {
         <>
           {/* Issuer-Signed Credentials */}
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-[#0F172A]">Issuer-Signed Credentials ({vcs.length})</h2>
+            <div>
+              <h2 className="text-lg font-bold text-[#0F172A]">My Issued Credentials ({vcs.length})</h2>
+              <p className="text-xs text-slate-500">Officially issued to your citizen account ({auth?.user?.email}) — read-only.</p>
+            </div>
             {vcs.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
                 No issuer-signed credentials yet. Uploaded documents never appear here until signed by an authorized issuer.
@@ -364,7 +384,10 @@ export default function WalletPage() {
 
           {/* Uploaded Documents (Unverified Drafts) */}
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-[#0F172A]">Encrypted Uploaded Documents ({docs.length})</h2>
+            <div>
+              <h2 className="text-lg font-bold text-[#0F172A]">My Uploaded Documents ({docs.length})</h2>
+              <p className="text-xs text-slate-500">Private files only you can see — share SHA-256 proof via a 1× QR without exposing the PDF.</p>
+            </div>
             {docs.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
                 No documents uploaded. PDF/image uploads (≤ 500 KB) are encrypted with AES-256-GCM right in your browser before storage.
@@ -390,7 +413,14 @@ export default function WalletPage() {
                         SHA-256: {doc.sha256_hash}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateDocQR(doc)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0D9488] hover:bg-teal-700 text-white text-xs font-bold transition-colors"
+                      >
+                        <QrCode className="w-3.5 h-3.5" /> Generate 1× QR
+                      </button>
                       {doc.download_available !== false ? (
                         <button onClick={() => handleDownload(doc)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold" aria-label={`Download ${doc.original_filename}`}>
                           <Download className="w-4 h-4" /> Download

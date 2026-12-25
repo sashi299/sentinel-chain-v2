@@ -6,6 +6,7 @@ import QrCameraModal from '../components/ui/QrCameraModal'
 
 function outcomeBadgeClass(outcome) {
   if (outcome === 'VALID') return 'bg-teal-50 text-teal-800 border-teal-200'
+  if (outcome === 'DOCUMENT_HASH_VERIFIED') return 'bg-amber-50 text-amber-800 border-amber-200'
   if (outcome === 'REVOKED' || outcome === 'INVALID_SIGNATURE' || outcome === 'EXPIRED') return 'bg-red-50 text-red-800 border-red-200'
   return 'bg-amber-50 text-amber-800 border-amber-200'
 }
