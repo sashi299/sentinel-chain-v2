@@ -40,7 +40,7 @@ export default async function handler(req, res) {
       `PDF Structural Flags Detected: ${JSON.stringify(metadataFlags)}`,
     ].join('\n')
 
-    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash'
+    const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {

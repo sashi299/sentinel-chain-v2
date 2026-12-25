@@ -44,7 +44,7 @@ export default async function handler(req, res) {
       'Provide 3 to 6 distinct, deduplicated requirements.',
     ].join('\n')
 
-    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash'
+    const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
