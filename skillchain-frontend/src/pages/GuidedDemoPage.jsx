@@ -375,9 +375,14 @@ export default function GuidedDemoPage() {
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5 text-xs shadow-sm">
             <h2 className="text-sm font-bold text-[#0F172A]">Step 8: Verifier Result</h2>
             <p>Outcome: <strong className="text-teal-700">{verifyRes.verification.outcome}</strong> · Hybrid PQC: <strong>{String(verifyRes.verification.checks.pqc_verified)}</strong> · Commitment: <strong>{String(verifyRes.verification.checks.commitment_verified)}</strong></p>
-            <pre className="bg-slate-50 p-2 rounded border border-slate-200 text-[11px] overflow-x-auto">
-              {JSON.stringify(verifyRes.disclosed_claims, null, 2)}
-            </pre>
+            <dl className="bg-slate-50 p-3 rounded-lg border border-slate-200 grid grid-cols-2 gap-1.5 text-xs">
+              {Object.entries(verifyRes.disclosed_claims || {}).map(([k, v]) => (
+                <React.Fragment key={k}>
+                  <dt className="text-slate-500 font-semibold capitalize">{k.replace(/_/g, ' ')}</dt>
+                  <dd className="text-slate-900 font-bold break-all">{String(v)}</dd>
+                </React.Fragment>
+              ))}
+            </dl>
           </div>
         )}
 

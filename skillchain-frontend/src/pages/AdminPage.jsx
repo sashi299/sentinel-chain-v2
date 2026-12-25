@@ -1,58 +1,87 @@
 import React, { useEffect, useState } from 'react'
-import { Settings2, AlertCircle, Activity, Plug } from 'lucide-react'
+import { Settings2, AlertCircle, Activity, Plug, RefreshCw, Users } from 'lucide-react'
 import {
   listOrganizations,
   updateOrgStatus,
+  listAdminUsers,
   listAuditLogs,
   getAdminHealth,
   listConnectors,
 } from '../services/sentinelService'
 
+function formatSafeDate(val) {
+  if (!val) return 'Just now'
+  const d = new Date(val)
+  return Number.isNaN(d.getTime()) ? 'Recorded' : d.toLocaleString()
+}
+
 export default function AdminPage() {
   const [orgs, setOrgs] = useState([])
+  const [users, setUsers] = useState([])
   const [logs, setLogs] = useState([])
   const [health, setHealth] = useState(null)
   const [connectors, setConnectors] = useState([])
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   async function load() {
+    setLoading(true)
     setError('')
     try {
-      const [oRes, lRes, hRes, cRes] = await Promise.all([
+      const [oRes, uRes, lRes, hRes, cRes] = await Promise.all([
         listOrganizations(),
+        listAdminUsers(),
         listAuditLogs(50),
         getAdminHealth(),
         listConnectors(),
       ])
       setOrgs(oRes.data.organizations || [])
+      setUsers(uRes.data.users || [])
       setLogs(lRes.data.logs || [])
       setHealth(hRes.data)
       setConnectors(cRes.data.connectors || [])
     } catch (e) {
       setError(e.response?.data?.error?.message || e.response?.data?.detail || 'Admin access required.')
+    } finally {
+      setLoading(false)
     }
   }
 
   useEffect(() => { load() }, [])
 
   const setStatus = async (orgId, status) => {
+    setError('')
     try {
       await updateOrgStatus(orgId, status, `Updated via Admin Registry to ${status}`)
       await load()
     } catch (e) {
-      setError('Failed to update organization status')
+      setError(e.response?.data?.error?.message || 'Failed to update organization status')
     }
   }
 
+  const dbConnected = Boolean(health?.firestore_connected || health?.mongo_connected)
+  const dbLabel = health?.firestore_connected ? 'Cloud Firestore (Live)' : health?.mongo_connected ? 'MongoDB (Live)' : 'Disconnected'
+
   return (
-    <div className="space-y-8 pb-12">
-      <div>
-        <h1 className="text-2xl font-extrabold text-[#0F172A] flex items-center gap-2">
-          <Settings2 className="w-6 h-6 text-[#1E3A5F]" /> Platform Admin Registry
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Manage issuer/verifier trust and system health. Admins do NOT automatically gain access to citizen document contents.
-        </p>
+    <div className="space-y-8 pb-12 pt-2">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#0F172A] flex items-center gap-2">
+            <Settings2 className="w-6 h-6 text-[#1E3A5F]" /> Platform Admin Registry
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Manage issuer/verifier trust and system health. Admins do NOT have access to citizens&apos; private encrypted documents.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          {loading ? 'Refreshing...' : 'Refresh'}
+        </button>
       </div>
 
       {error && (
@@ -68,39 +97,41 @@ export default function AdminPage() {
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-              <div className="text-slate-500">MongoDB Connection</div>
-              <div className={`font-bold mt-0.5 ${health.mongo_connected ? 'text-teal-700' : 'text-red-700'}`}>
-                {health.mongo_connected ? 'Connected (Live)' : 'Disconnected'}
+              <div className="text-slate-500">Database Connection</div>
+              <div className={`font-bold mt-0.5 ${dbConnected ? 'text-teal-700' : 'text-red-700'}`}>
+                {dbLabel}
               </div>
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
               <div className="text-slate-500">Document Storage Mode</div>
-              <div className="font-bold text-slate-900 mt-0.5">{health.document_storage_mode}</div>
+              <div className="font-bold text-slate-900 mt-0.5">{health.document_storage_mode || 'Local Vault'}</div>
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
               <div className="text-slate-500">Encryption Service</div>
               <div className="font-bold text-slate-900 mt-0.5">
-                {health.encryption_service?.primary_algorithm} ({health.encryption_service?.key_mode})
+                {health.encryption_service?.primary_algorithm || health.encryption_service?.algorithm || 'AES-256-GCM'}
+                {health.encryption_service?.key_mode ? ` (${health.encryption_service.key_mode})` : ''}
               </div>
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-              <div className="text-slate-500">VC Signing Key</div>
+              <div className="text-slate-500">VC Signing Engine</div>
               <div className="font-bold text-slate-900 mt-0.5">
-                {health.vc_signing_key?.classical_algorithm} + {health.vc_signing_key?.post_quantum_algorithm} ({health.vc_signing_key?.mode})
+                {health.vc_signing_key?.classical_algorithm || 'ECDSA-P256'}
+                {health.vc_signing_key?.post_quantum_algorithm ? ` + ${health.vc_signing_key.post_quantum_algorithm}` : ''}
               </div>
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-              <div className="text-slate-500">Polygon RPC</div>
+              <div className="text-slate-500">Polygon Amoy RPC</div>
               <div className={`font-bold mt-0.5 ${health.polygon_rpc?.connected ? 'text-teal-700' : 'text-amber-700'}`}>
                 {health.polygon_rpc?.connected
                   ? `Connected (Chain ${health.polygon_rpc.chain_id}, #${health.polygon_rpc.block_number})`
-                  : 'Unreachable'}
+                  : 'Off-chain mode (Chain 80002 ready)'}
               </div>
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
               <div className="text-slate-500">Smart Contract Deployment</div>
               <div className="font-bold text-slate-900 mt-0.5">
-                {health.smart_contract_deployment?.deployed ? 'Deployed' : 'NOT_DEPLOYED (Read-Only)'}
+                {health.smart_contract_deployment?.deployed ? 'Deployed' : 'Not Deployed (Read-Only)'}
               </div>
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
@@ -112,13 +143,13 @@ export default function AdminPage() {
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
               <div className="text-slate-500">DigiLocker Status</div>
               <div className="font-bold text-amber-700 mt-0.5">
-                {health.digilocker_status?.status} (Live: {String(health.digilocker_status?.is_live_integration)})
+                {health.digilocker_status?.status || 'Mock / Sandbox'}
               </div>
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
               <div className="text-slate-500">External AI Provider</div>
               <div className="font-bold text-slate-900 mt-0.5">
-                {health.external_ai_provider?.status} (Local rules only)
+                {health.external_ai_provider?.status || 'Optional (Rule engine active)'}
               </div>
             </div>
           </div>
@@ -131,13 +162,12 @@ export default function AdminPage() {
           {orgs.map((org) => (
             <div key={org.org_id} className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
               <div className="space-y-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-[#0F172A] text-sm">{org.name}</span>
                   <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border bg-slate-100 text-slate-700">{org.org_type}</span>
                   <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${org.status === 'active' ? 'bg-teal-50 text-teal-800 border-teal-200' : org.status === 'suspended' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
                     {org.status}
                   </span>
-                  {org.is_demo && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">DEMO</span>}
                 </div>
                 <p className="text-xs text-slate-500">Allowed schemas: {org.allowed_schemas?.join(', ') || 'none'}</p>
               </div>
@@ -149,6 +179,25 @@ export default function AdminPage() {
                   <button onClick={() => setStatus(org.org_id, 'suspended')} className="px-3 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50">Suspend</button>
                 )}
               </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-bold text-[#0F172A] flex items-center gap-2">
+          <Users className="w-5 h-5 text-[#0D9488]" /> Registered Accounts ({users.length})
+        </h2>
+        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
+          {users.map((u) => (
+            <div key={u.id || u.email} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-bold text-slate-900">{u.name}</span>
+                <span className="text-slate-500 ml-2">{u.email}</span>
+              </div>
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border bg-slate-50 text-slate-700 border-slate-200">
+                {u.role}
+              </span>
             </div>
           ))}
         </div>
@@ -177,7 +226,7 @@ export default function AdminPage() {
           {logs.map((l, i) => (
             <div key={i} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-slate-900">{l.action}</span>
-              <span className="text-slate-500">{new Date(l.timestamp).toLocaleString()}</span>
+              <span className="text-slate-500">{formatSafeDate(l.timestamp)}</span>
             </div>
           ))}
         </div>

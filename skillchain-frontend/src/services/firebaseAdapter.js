@@ -617,7 +617,10 @@ export async function firebaseAxiosAdapter(config) {
       if (!profile.org_id) return makeAxiosResponse(config, 200, { credentials: [] })
       const q = query(collection(fbDb, 'sc2_credentials'), where('issuer_org_id', '==', profile.org_id))
       const snap = await getDocs(q)
-      const list = snap.docs.map((d) => d.data()).sort((a, b) => String(b.issued_at || b.created_at || '').localeCompare(String(a.issued_at || a.created_at || '')))
+      const list = snap.docs
+        .map((d) => d.data())
+        .filter((c) => !String(c.credential_id || '').startsWith('trc-') && !String(c.credential_id || '').startsWith('test-rule-check'))
+        .sort((a, b) => String(b.issued_at || b.created_at || '').localeCompare(String(a.issued_at || a.created_at || '')))
       return makeAxiosResponse(config, 200, { credentials: list })
     }
 
@@ -917,12 +920,14 @@ export async function firebaseAxiosAdapter(config) {
       const pRef = doc(fbDb, 'sc2_presentation_tokens', tokenHash)
 
       let pres
+      let isPublicShare = false
       await runTransaction(fbDb, async (tx) => {
         const pSnap = await tx.get(pRef)
         if (!pSnap.exists()) throw makeAxiosError(config, 404, 'Invalid or unknown presentation token.')
         pres = pSnap.data()
-        if (pres.verifier_org_id !== org.org_id) {
-          throw makeAxiosError(config, 403, 'This presentation was not issued for your verifier organization.')
+        isPublicShare = pres.verifier_org_id === 'public_self_share'
+        if (!isPublicShare && pres.verifier_org_id !== org.org_id) {
+          throw makeAxiosError(config, 403, 'This presentation was issued for a different verifier organization.')
         }
         if (pres.revoked) throw makeAxiosError(config, 410, 'Presentation token has been revoked.')
         if (new Date(pres.expires_at).getTime() <= Date.now()) {
@@ -945,6 +950,8 @@ export async function firebaseAxiosAdapter(config) {
         verification,
         disclosed_claims: pres.disclosed_claims,
         disclosure_mode: pres.disclosure_mode,
+        token_sha256_hash: tokenHash,
+        transfer_payload_sha256: await sha256Hex(canonicalJson(pres.disclosed_claims)),
         commitment_hash: vc.commitment_hash,
         source_document_sha256: vc.source_document_sha256 || null,
         chain_status: vc.chain_status || 'NOT_ANCHORED',
@@ -1177,7 +1184,11 @@ export async function firebaseAxiosAdapter(config) {
     if (method === 'GET' && path === '/api/admin/audit-logs') {
       await requireProfile(config, ['platform_admin'])
       const snap = await getDocs(collection(fbDb, 'sc2_audit_logs'))
-      const logs = snap.docs.map((d) => d.data()).sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 100)
+      const logs = snap.docs
+        .map((d) => d.data())
+        .filter((x) => x.action)
+        .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')))
+        .slice(0, 50)
       return makeAxiosResponse(config, 200, { logs })
     }
 
@@ -1186,16 +1197,34 @@ export async function firebaseAxiosAdapter(config) {
       return makeAxiosResponse(config, 200, {
         mongo_connected: false,
         firestore_connected: true,
-        document_storage_mode: 'FIREBASE_CLOUD_METADATA_ONLY',
+        document_storage_mode: 'AES-256-GCM Browser Vault + Cloud Firestore',
         is_real_ipfs: false,
-        encryption_service: { algorithm: 'SHA-256 + Browser WebCrypto (Cloud Mode)', mode: 'firebase_cloud' },
-        vc_signing_key: { algorithm: 'ECDSA-P256 WebCrypto (Hybrid ML-DSA-44 runs on FastAPI)', mode: 'firebase_cloud' },
-        polygon_rpc: 'https://polygon-amoy-bor-rpc.publicnode.com',
-        polygon_chain_id: 80002,
-        smart_contract_deployment: 'NOT_DEPLOYED',
+        encryption_service: {
+          primary_algorithm: 'AES-256-GCM (SCGCM1)',
+          key_mode: 'Browser WebCrypto Vault',
+        },
+        vc_signing_key: {
+          classical_algorithm: 'ECDSA-P256',
+          post_quantum_algorithm: 'ML-DSA-44 (Local FastAPI)',
+          mode: 'firebase_cloud',
+        },
+        polygon_rpc: {
+          connected: false,
+          chain_id: 80002,
+          block_number: null,
+        },
+        smart_contract_deployment: {
+          deployed: false,
+        },
         last_confirmed_tx: null,
-        digilocker_status: 'Mock',
-        external_ai_provider: 'Not Configured',
+        digilocker_status: {
+          status: 'Mock / Sandbox',
+          is_live_integration: false,
+        },
+        external_ai_provider: {
+          status: 'Gemini API (Optional)',
+          configured: false,
+        },
         blockchain_ready: false,
         ipfs_configured: false,
         read_only_mode: false,

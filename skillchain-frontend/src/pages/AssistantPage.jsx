@@ -55,7 +55,7 @@ export default function AssistantPage() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 pb-12">
+    <div className="max-w-4xl mx-auto space-y-6 pb-12 pt-3">
       <div>
         <h1 className="text-2xl font-extrabold text-[#0F172A] flex items-center gap-2">
           <Bot className="w-6 h-6 text-[#0D9488]" /> AI Checklist Assistant

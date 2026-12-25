@@ -71,9 +71,49 @@ export default function VerifyPage() {
     }
   }
 
+  const handleScanQrFile = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setQrError('')
+    if (!('BarcodeDetector' in window)) {
+      setQrError('QR image scanning is not supported in this browser. Paste the QR link directly into the box above.')
+      return
+    }
+    try {
+      const bmp = await createImageBitmap(file)
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] })
+      const codes = await detector.detect(bmp)
+      if (!codes.length) {
+        setQrError('No QR code detected in that image.')
+        return
+      }
+      const raw = String(codes[0].rawValue || '').trim()
+      if (raw.includes('token=')) {
+        const m = raw.match(/token=([^&\s]+)/)
+        if (m) {
+          setQrToken(decodeURIComponent(m[1]))
+          return
+        }
+      }
+      setCredentialId(raw)
+      runVerify(raw)
+    } catch {
+      setQrError('Could not read QR image. Try pasting the QR link directly.')
+    }
+  }
+
   const handleSubmit = (e) => {
     e.preventDefault()
-    runVerify(credentialId)
+    const clean = credentialId.trim()
+    if (clean.includes('token=')) {
+      const m = clean.match(/token=([^&\s]+)/)
+      if (m) {
+        setQrToken(decodeURIComponent(m[1]))
+        return
+      }
+    }
+    runVerify(clean)
   }
 
   const checks = result?.checks || {}
@@ -95,7 +135,7 @@ export default function VerifyPage() {
             <input
               type="text"
               required
-              placeholder="Enter opaque Credential UUID..."
+              placeholder="Paste Credential UUID or scanned QR link..."
               className="w-full rounded-lg border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm font-mono focus:border-[#0D9488]"
               value={credentialId}
               onChange={(e) => setCredentialId(e.target.value)}
@@ -109,6 +149,10 @@ export default function VerifyPage() {
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
             {loading ? 'Verifying...' : 'Verify Credential'}
           </button>
+          <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer shrink-0">
+            <QrCode className="w-4 h-4 text-[#0D9488]" /> Scan QR Image
+            <input type="file" accept="image/*" className="hidden" onChange={handleScanQrFile} />
+          </label>
         </form>
 
         <div className="pt-2">

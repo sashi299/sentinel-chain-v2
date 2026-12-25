@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { ShieldCheck, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { ShieldCheck, AlertCircle, CheckCircle2, QrCode } from 'lucide-react'
 import {
   createVerificationRequest,
   getOutgoingRequests,
@@ -8,19 +8,46 @@ import {
   verifyVC,
 } from '../services/sentinelService'
 
+const SCHEMA_CLAIM_OPTIONS = {
+  academic_qualification_v1: ['program', 'institution', 'graduation_year', 'cgpa'],
+  scholarship_eligibility_v1: ['scholarship_program', 'eligibility_band', 'academic_year'],
+  vocational_certificate_v1: ['course_name', 'level', 'grade'],
+}
+
+function extractToken(raw) {
+  const clean = String(raw || '').trim()
+  if (clean.includes('token=')) {
+    try {
+      const u = new URL(clean)
+      return u.searchParams.get('token') || clean
+    } catch {
+      const m = clean.match(/token=([^&\s]+)/)
+      if (m) return decodeURIComponent(m[1])
+    }
+  }
+  return clean
+}
+
 function FileHashCheck({ expected }) {
   const [match, setMatch] = useState(null)
   const check = async (e) => {
-    const file = e.target.files[0]
+    const file = e.target.files?.[0]
     if (!file) return
     const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
     const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
     setMatch(hex === expected.replace(/^0x/, ''))
   }
   return (
-    <div className="mt-2">
-      <label>Check a received PDF: <input type="file" accept="application/pdf" onChange={check} /></label>
-      {match !== null && <div className="font-bold">{match ? '✅ Original file (hash matches)' : '❌ File is different or changed'}</div>}
+    <div className="mt-2 space-y-1">
+      <label className="block text-xs text-slate-600">
+        Verify a received PDF matches original hash:{' '}
+        <input type="file" accept="application/pdf" onChange={check} className="mt-1 block text-xs" />
+      </label>
+      {match !== null && (
+        <div className={`text-xs font-bold ${match ? 'text-teal-700' : 'text-red-700'}`}>
+          {match ? 'Original file verified (SHA-256 matches).' : 'Warning: file is different or altered.'}
+        </div>
+      )}
     </div>
   )
 }
@@ -30,8 +57,8 @@ export default function VerifierPage() {
   const [requests, setRequests] = useState([])
   const [holderEmail, setHolderEmail] = useState('')
   const [schemaId, setSchemaId] = useState('academic_qualification_v1')
-  const [claimsCsv, setClaimsCsv] = useState('program, cgpa, graduation_year')
-  const [purpose, setPurpose] = useState('Scholarship eligibility review (synthetic demo)')
+  const [selectedClaims, setSelectedClaims] = useState(['program', 'cgpa', 'graduation_year'])
+  const [purpose, setPurpose] = useState('Scholarship eligibility review')
   const [tokenInput, setTokenInput] = useState('')
   const [statusCredId, setStatusCredId] = useState('')
   const [statusResult, setStatusResult] = useState(null)
@@ -58,20 +85,32 @@ export default function VerifierPage() {
     load()
   }, [])
 
+  const onSchemaChange = (nextId) => {
+    setSchemaId(nextId)
+    setSelectedClaims(SCHEMA_CLAIM_OPTIONS[nextId] || ['program', 'cgpa'])
+  }
+
+  const toggleClaim = (claim) => {
+    setSelectedClaims((prev) => (prev.includes(claim) ? prev.filter((c) => c !== claim) : [...prev, claim]))
+  }
+
   const handleRequest = async (e) => {
     e.preventDefault()
     setError('')
     setMessage('')
-    const requested_claims = claimsCsv.split(',').map((s) => s.trim()).filter(Boolean)
+    if (selectedClaims.length === 0) {
+      setError('Select at least 1 field to request.')
+      return
+    }
     try {
       await createVerificationRequest({
         holder_email: holderEmail.trim(),
         schema_id: schemaId,
-        requested_claims,
+        requested_claims: selectedClaims,
         purpose,
         expires_in_minutes: 60,
       })
-      setMessage('Verification request sent to citizen for explicit consent.')
+      setMessage('Verification request sent to citizen for consent.')
       setHolderEmail('')
       await load()
     } catch (err) {
@@ -83,13 +122,39 @@ export default function VerifierPage() {
     e.preventDefault()
     setError('')
     setResult(null)
+    const tok = extractToken(tokenInput)
+    if (!tok) return
     try {
-      const { data } = await redeemPresentation(tokenInput.trim())
+      const { data } = await redeemPresentation(tok)
       setResult(data)
       if (data.credential_id) setStatusCredId(data.credential_id)
       setTokenInput('')
     } catch (err) {
       setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Presentation redemption failed')
+    }
+  }
+
+  const handleScanQrImage = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setError('')
+    if (!('BarcodeDetector' in window)) {
+      setError('QR image scanning is not supported in this browser. Paste the QR link or token instead.')
+      return
+    }
+    try {
+      const bmp = await createImageBitmap(file)
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] })
+      const codes = await detector.detect(bmp)
+      if (!codes.length) {
+        setError('No QR code detected in that image.')
+        return
+      }
+      setTokenInput(extractToken(codes[0].rawValue))
+      setMessage('QR code detected — click Verify Presentation to redeem.')
+    } catch {
+      setError('Could not read QR image. Try pasting the QR link directly.')
     }
   }
 
@@ -105,14 +170,16 @@ export default function VerifierPage() {
     }
   }
 
+  const claimOptions = SCHEMA_CLAIM_OPTIONS[schemaId] || ['program', 'institution', 'graduation_year', 'cgpa']
+
   return (
-    <div className="space-y-8 pb-12">
+    <div className="space-y-8 pb-12 pt-2">
       <div>
         <h1 className="text-2xl font-extrabold text-[#0F172A] flex items-center gap-2">
           <ShieldCheck className="w-6 h-6 text-[#0D9488]" /> Verifier Console
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Request minimum necessary claims for a stated purpose. Verifiers never gain access to citizen wallets or unapproved documents.
+          Request minimum necessary fields for a stated purpose, or redeem any citizen&apos;s 1× QR proof.
         </p>
       </div>
 
@@ -132,19 +199,41 @@ export default function VerifierPage() {
           <h2 className="text-lg font-bold text-[#0F172A]">Create Consent Request</h2>
           <div>
             <label htmlFor="vr-email" className="block text-sm font-medium text-slate-700 mb-1">Citizen email</label>
-            <input id="vr-email" type="email" required className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" value={holderEmail} onChange={(e) => setHolderEmail(e.target.value)} />
+            <input
+              id="vr-email"
+              type="email"
+              required
+              placeholder="citizen@sentinel.demo"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              value={holderEmail}
+              onChange={(e) => setHolderEmail(e.target.value)}
+            />
           </div>
           <div>
-            <label htmlFor="vr-schema" className="block text-sm font-medium text-slate-700 mb-1">Schema</label>
-            <select id="vr-schema" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" value={schemaId} onChange={(e) => setSchemaId(e.target.value)}>
-              {schemas.map((s) => (
-                <option key={s.schema_id} value={s.schema_id}>{s.schema_id}</option>
-              ))}
+            <label htmlFor="vr-schema" className="block text-sm font-medium text-slate-700 mb-1">Credential type</label>
+            <select id="vr-schema" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" value={schemaId} onChange={(e) => onSchemaChange(e.target.value)}>
+              {schemas.length === 0 ? (
+                <option value="academic_qualification_v1">Academic Qualification</option>
+              ) : (
+                schemas.map((s) => (
+                  <option key={s.schema_id} value={s.schema_id}>{s.name || s.title || s.schema_id}</option>
+                ))
+              )}
             </select>
           </div>
           <div>
-            <label htmlFor="vr-claims" className="block text-sm font-medium text-slate-700 mb-1">Requested claims (comma-separated)</label>
-            <input id="vr-claims" type="text" required className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" value={claimsCsv} onChange={(e) => setClaimsCsv(e.target.value)} />
+            <span className="block text-sm font-medium text-slate-700 mb-1.5">Select fields to request</span>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {claimOptions.map((c) => {
+                const checked = selectedClaims.includes(c)
+                return (
+                  <label key={c} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cursor-pointer ${checked ? 'bg-teal-50 border-teal-300 text-teal-900 font-semibold' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                    <input type="checkbox" checked={checked} onChange={() => toggleClaim(c)} />
+                    <span>{c.replace(/_/g, ' ')}</span>
+                  </label>
+                )
+              })}
+            </div>
           </div>
           <div>
             <label htmlFor="vr-purpose" className="block text-sm font-medium text-slate-700 mb-1">Stated purpose</label>
@@ -156,60 +245,58 @@ export default function VerifierPage() {
         </form>
 
         <form onSubmit={handleRedeem} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
-          <h2 className="text-lg font-bold text-[#0F172A]">Redeem Presentation Token</h2>
+          <h2 className="text-lg font-bold text-[#0F172A]">Redeem 1× QR Proof</h2>
           <p className="text-xs text-slate-500">
-            Tokens are short-lived, opaque, and replay-protected. Verification runs Ed25519 signature, schema, expiry, and revocation checks server-side.
+            Paste a scanned QR link/token, or upload a QR image. Tokens are stored strictly as SHA-256 hashes and are replay-protected.
           </p>
           <input
             type="text"
             required
-            placeholder="Paste presentation token from QR..."
+            placeholder="Paste QR link or presentation token..."
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
             value={tokenInput}
             onChange={(e) => setTokenInput(e.target.value)}
           />
-          <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#0D9488] text-white text-sm font-semibold hover:bg-teal-700">
-            Verify Presentation
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#0D9488] text-white text-sm font-semibold hover:bg-teal-700">
+              Verify Presentation
+            </button>
+            <label className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer">
+              <QrCode className="w-4 h-4 text-[#0D9488]" /> Scan QR Image
+              <input type="file" accept="image/*" className="hidden" onChange={handleScanQrImage} />
+            </label>
+          </div>
 
           {result && (
             <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-sm">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-[#0F172A]">Outcome:</span>
+                <span className="font-bold text-[#0F172A]">Verification Result</span>
                 <span className={`px-2.5 py-0.5 rounded font-bold text-xs ${result.verification.outcome === 'VALID' ? 'bg-teal-100 text-teal-800' : 'bg-red-100 text-red-800'}`}>
                   {result.verification.outcome}
                 </span>
               </div>
               <p className="text-xs text-slate-600">{result.verification.reason}</p>
-              {result.verification.checks?.pqc_verified && (
-                <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold">
-                  HYBRID PQC VERIFIED: Ed25519 + {result.verification.checks.pqc_algorithm}
-                </div>
-              )}
+              <div className="border-t border-slate-200 pt-2">
+                <p className="text-xs font-bold text-slate-700 mb-1.5">Approved Claims Disclosed ONLY:</p>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-white p-3 rounded-lg border border-slate-200">
+                  {Object.entries(result.disclosed_claims || {}).map(([k, v]) => (
+                    <React.Fragment key={k}>
+                      <dt className="text-slate-500 font-semibold capitalize">{k.replace(/_/g, ' ')}</dt>
+                      <dd className="text-slate-900 font-bold break-all">{String(v)}</dd>
+                    </React.Fragment>
+                  ))}
+                </dl>
+              </div>
               {result.commitment_hash && (
-                <div className="text-[11px] text-slate-600 font-mono break-all">
-                  Commitment ({result.verification.checks?.commitment_verified ? 'VERIFIED' : 'CHECKED'}): {result.commitment_hash}
-                  {result.source_document_sha256 && <div>Doc SHA-256: {result.source_document_sha256}</div>}
-                  <div>Blockchain check: <b>{result.chain_check}</b></div>
+                <div className="text-[11px] text-slate-600 font-mono break-all space-y-0.5">
+                  {result.token_sha256_hash && <div>Token SHA-256: {result.token_sha256_hash}</div>}
+                  {result.transfer_payload_sha256 && <div>Claims SHA-256: {result.transfer_payload_sha256}</div>}
+                  <div>Commitment: {result.commitment_hash}</div>
                   {result.source_document_sha256 && <FileHashCheck key={result.source_document_sha256} expected={result.source_document_sha256} />}
                 </div>
               )}
-              <div className="text-[11px] text-slate-600">
-                Chain status: <strong>{result.chain_status || 'NOT_ANCHORED'}</strong>
-                {result.explorer_url && (
-                  <a href={result.explorer_url} target="_blank" rel="noreferrer" className="ml-2 text-[#0D9488] font-semibold underline">
-                    Amoy Explorer
-                  </a>
-                )}
-              </div>
-              <div className="border-t border-slate-200 pt-2">
-                <p className="text-xs font-bold text-slate-700 mb-1">Approved Claims Disclosed ONLY:</p>
-                <pre className="text-xs bg-white p-2.5 rounded border border-slate-200 overflow-x-auto">
-                  {JSON.stringify(result.disclosed_claims, null, 2)}
-                </pre>
-              </div>
               <p className="text-[11px] text-slate-500">
-                Disclosure mode: {result.disclosure_mode} · Uses remaining: {result.uses_remaining}
+                Uses remaining: <strong>{result.uses_remaining}</strong>
               </p>
             </div>
           )}
@@ -251,7 +338,7 @@ export default function VerifierPage() {
               <div key={r.request_id} className="p-4 flex flex-wrap items-center justify-between gap-2 text-sm">
                 <div>
                   <span className="font-semibold text-[#0F172A]">{r.holder_email}</span>
-                  <span className="text-slate-500 text-xs ml-2">({r.schema_id}) — {r.purpose}</span>
+                  <span className="text-slate-500 text-xs ml-2">({r.requested_claims?.join(', ')}) — {r.purpose}</span>
                 </div>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-slate-100 text-slate-700 border-slate-300">{r.status}</span>
               </div>
