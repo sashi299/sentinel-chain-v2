@@ -91,8 +91,20 @@ export default function App() {
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register'
   const isPublicPrivacy = location.pathname === '/privacy'
 
+  // Always isolate direct 1x QR scan links (/verify?token=...) from any logged-in role sidebar/portal
+  if (isQrScanLink) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] font-sans flex flex-col text-[#0F172A]">
+        <main className="flex-1 px-5 py-10 w-full max-w-4xl mx-auto">
+          <VerifyPage />
+        </main>
+        <Footer />
+      </div>
+    )
+  }
+
   // Require login before opening the web app (allow /login, /register, /privacy, and direct 1x QR scan links)
-  if (!auth?.isAuthenticated && !isQrScanLink && !isPublicPrivacy) {
+  if (!auth?.isAuthenticated && !isPublicPrivacy) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-[#0F172A] via-[#132238] to-[#0F293A] font-sans flex flex-col justify-center px-4 py-10">
         <Routes location={location} key={location.pathname}>
@@ -110,17 +122,6 @@ export default function App() {
       <div className="min-h-screen bg-[#F8FAFC] font-sans flex flex-col text-[#0F172A]">
         <main className="flex-1 px-5 py-10 w-full max-w-5xl mx-auto">
           <IndiaPrivacyPage />
-        </main>
-        <Footer />
-      </div>
-    )
-  }
-
-  if (!auth?.isAuthenticated && isQrScanLink) {
-    return (
-      <div className="min-h-screen bg-[#F8FAFC] font-sans flex flex-col text-[#0F172A]">
-        <main className="flex-1 px-5 py-10 w-full max-w-4xl mx-auto">
-          <VerifyPage />
         </main>
         <Footer />
       </div>

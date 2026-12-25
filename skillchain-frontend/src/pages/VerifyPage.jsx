@@ -159,11 +159,13 @@ export default function VerifyPage() {
         </form>
         <QrCameraModal open={cameraOpen} onClose={() => setCameraOpen(false)} onScan={handleScannedText} />
 
-        <div className="pt-2">
-          <Link to="/verifier" className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D9488] hover:underline">
-            Need to create a verification request or redeem a 1× QR token? Open Verifier Console <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
+        {!qrToken && (
+          <div className="pt-2">
+            <Link to="/verifier" className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D9488] hover:underline">
+              Need to create a verification request or redeem a 1× QR token? Open Verifier Console <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        )}
       </div>
 
       {qrToken && (
@@ -188,12 +190,6 @@ export default function VerifyPage() {
                 {qrLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
                 {qrLoading ? 'Verifying...' : 'Re-Check Token (1×)'}
               </button>
-              <Link
-                to={`/verifier?token=${encodeURIComponent(qrToken)}`}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-white border border-teal-300 text-teal-900 text-xs font-semibold hover:bg-teal-100 transition-colors"
-              >
-                Org Verifier Console <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
             </div>
           </div>
 
