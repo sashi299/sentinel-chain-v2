@@ -18,20 +18,24 @@ export default async function handler(req, res) {
     const mimeType = String(body.mime_type || 'application/pdf')
     const fileB64 = String(body.file_base64 || '')
     const metadataFlags = Array.isArray(body.metadata_flags) ? body.metadata_flags : []
+    const isCamera = Boolean(body.camera_mode)
 
     if (!fileB64 || fileB64.length > 5600000) {
       return res.status(400).json({ error: 'Missing or oversized document payload (max 4 MB).' })
     }
 
     const prompt = [
-      'You are Sentinel Chain AI Document & Fraud Inspector.',
-      'Inspect the attached certificate/document carefully for visual tampering, inconsistent fonts/alignment, editing artifacts, missing issuer details, and extract key summary metadata.',
+      'You are Sentinel Chain AI Live Document & Fraud Inspector.',
+      isCamera
+        ? 'This is a LIVE WEBCAM frame. First detect whether a person is holding a clear physical/screen document, certificate, ID card, marksheet, or paper in the camera frame.'
+        : 'Inspect the attached certificate/document carefully for visual tampering, inconsistent fonts/alignment, editing artifacts, missing issuer details, and extract key summary metadata.',
       'Be honest: AI inspection is advisory risk analysis, never cryptographic proof of authenticity.',
       'Output ONLY valid JSON matching this exact schema:',
       '{',
+      '  "document_detected": boolean (true ONLY if a readable document/card/certificate is clearly visible),',
       '  "risk_percent": integer (0 to 100),',
       '  "level": "LOW" | "MEDIUM" | "HIGH",',
-      '  "document_type": string,',
+      '  "document_type": string (e.g. "Degree Certificate", "ID Card", "Marksheet", or "No document visible"),',
       '  "extracted_summary": { "title": string, "issuer": string, "recipient_or_subject": string },',
       '  "reasons": [string (concise specific observations, 2 to 5 items)],',
       '  "note": string (1 sentence advisory summary)',
@@ -90,6 +94,7 @@ export default async function handler(req, res) {
       configured: true,
       external_llm_used: true,
       provider_mode: model,
+      document_detected: parsed.document_detected !== false,
       risk_percent: risk,
       level,
       document_type: String(parsed.document_type || 'Document'),

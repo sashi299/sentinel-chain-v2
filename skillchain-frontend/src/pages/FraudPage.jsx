@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react'
-import { FileText, Loader2, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-react'
+import React, { useCallback, useRef, useState } from 'react'
+import { Camera, FileText, Loader2, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-react'
 import api from '../services/api'
+import LiveAiDocScanner from '../components/ui/LiveAiDocScanner'
 
 const MAX_BYTES = 4 * 1024 * 1024
 
@@ -11,6 +12,15 @@ export default function FraudPage() {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [capturedPreview, setCapturedPreview] = useState(null)
+
+  const handleLiveCameraResult = useCallback((data, snapUrl) => {
+    setResult(data)
+    setCapturedPreview(snapUrl)
+    setError('')
+    setCameraOpen(false)
+  }, [])
 
   const pickFile = (candidate) => {
     setResult(null)
@@ -165,6 +175,14 @@ export default function FraudPage() {
               {loading ? 'Inspecting Document…' : 'Analyze Document'}
             </button>
 
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold text-white bg-[#0F172A] hover:bg-[#1E3A5F] transition-colors"
+            >
+              <Camera className="w-4 h-4 text-teal-300" /> Live AI Camera Scan
+            </button>
+
             {file && !loading && (
               <button
                 type="button"
@@ -176,6 +194,20 @@ export default function FraudPage() {
             )}
           </div>
         </form>
+        <LiveAiDocScanner open={cameraOpen} onClose={() => setCameraOpen(false)} onResult={handleLiveCameraResult} />
+
+        {capturedPreview && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center gap-3">
+            <img src={capturedPreview} alt="Captured document preview" className="w-24 h-16 object-cover rounded-lg border border-slate-300 shrink-0" />
+            <div className="text-xs text-slate-600 flex-1">
+              <p className="font-bold text-slate-800">Captured from Live Camera</p>
+              <p>Analyzed directly via Gemini Vision AI — raw frame is never saved to Firestore.</p>
+            </div>
+            <button type="button" onClick={() => setCapturedPreview(null)} className="p-1 text-slate-400 hover:text-slate-700" aria-label="Dismiss preview">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="flex items-start gap-2.5 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
