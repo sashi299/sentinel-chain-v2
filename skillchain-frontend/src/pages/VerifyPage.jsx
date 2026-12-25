@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ShieldCheck, ShieldAlert, Search, ExternalLink, CheckCircle2, XCircle, Loader2, Info, ArrowRight, QrCode } from 'lucide-react'
+import { ShieldCheck, ShieldAlert, Search, ExternalLink, CheckCircle2, XCircle, Loader2, Info, ArrowRight, QrCode, Camera } from 'lucide-react'
 import { verifyVC, redeemPublicPresentation } from '../services/sentinelService'
+import QrCameraModal from '../components/ui/QrCameraModal'
 
 function outcomeBadgeClass(outcome) {
   if (outcome === 'VALID') return 'bg-teal-50 text-teal-800 border-teal-200'
@@ -15,6 +16,7 @@ export default function VerifyPage() {
   const [qrResult, setQrResult] = useState(null)
   const [qrLoading, setQrLoading] = useState(false)
   const [qrError, setQrError] = useState('')
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
@@ -71,37 +73,21 @@ export default function VerifyPage() {
     }
   }
 
-  const handleScanQrFile = async (e) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
+  const handleScannedText = useCallback((rawValue) => {
+    setCameraOpen(false)
     setQrError('')
-    if (!('BarcodeDetector' in window)) {
-      setQrError('QR image scanning is not supported in this browser. Paste the QR link directly into the box above.')
-      return
-    }
-    try {
-      const bmp = await createImageBitmap(file)
-      const detector = new window.BarcodeDetector({ formats: ['qr_code'] })
-      const codes = await detector.detect(bmp)
-      if (!codes.length) {
-        setQrError('No QR code detected in that image.')
+    const raw = String(rawValue || '').trim()
+    if (!raw) return
+    if (raw.includes('token=')) {
+      const m = raw.match(/token=([^&\s]+)/)
+      if (m) {
+        setQrToken(decodeURIComponent(m[1]))
         return
       }
-      const raw = String(codes[0].rawValue || '').trim()
-      if (raw.includes('token=')) {
-        const m = raw.match(/token=([^&\s]+)/)
-        if (m) {
-          setQrToken(decodeURIComponent(m[1]))
-          return
-        }
-      }
-      setCredentialId(raw)
-      runVerify(raw)
-    } catch {
-      setQrError('Could not read QR image. Try pasting the QR link directly.')
     }
-  }
+    setCredentialId(raw)
+    runVerify(raw)
+  }, [])
 
   const handleSubmit = (e) => {
     e.preventDefault()
@@ -149,11 +135,15 @@ export default function VerifyPage() {
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
             {loading ? 'Verifying...' : 'Verify Credential'}
           </button>
-          <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer shrink-0">
-            <QrCode className="w-4 h-4 text-[#0D9488]" /> Scan QR Image
-            <input type="file" accept="image/*" className="hidden" onChange={handleScanQrFile} />
-          </label>
+          <button
+            type="button"
+            onClick={() => setCameraOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700 shrink-0"
+          >
+            <Camera className="w-4 h-4" /> Scan QR (Camera)
+          </button>
         </form>
+        <QrCameraModal open={cameraOpen} onClose={() => setCameraOpen(false)} onScan={handleScannedText} />
 
         <div className="pt-2">
           <Link to="/verifier" className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D9488] hover:underline">

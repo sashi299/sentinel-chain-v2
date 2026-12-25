@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react'
-import { ShieldCheck, AlertCircle, CheckCircle2, QrCode } from 'lucide-react'
+import React, { useCallback, useEffect, useState } from 'react'
+import { ShieldCheck, AlertCircle, CheckCircle2, Camera } from 'lucide-react'
+import QrCameraModal from '../components/ui/QrCameraModal'
 import {
   createVerificationRequest,
   getOutgoingRequests,
@@ -63,6 +64,7 @@ export default function VerifierPage() {
   const [statusCredId, setStatusCredId] = useState('')
   const [statusResult, setStatusResult] = useState(null)
   const [result, setResult] = useState(null)
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
@@ -134,29 +136,12 @@ export default function VerifierPage() {
     }
   }
 
-  const handleScanQrImage = async (e) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
+  const handleCameraScan = useCallback((raw) => {
+    setCameraOpen(false)
     setError('')
-    if (!('BarcodeDetector' in window)) {
-      setError('QR image scanning is not supported in this browser. Paste the QR link or token instead.')
-      return
-    }
-    try {
-      const bmp = await createImageBitmap(file)
-      const detector = new window.BarcodeDetector({ formats: ['qr_code'] })
-      const codes = await detector.detect(bmp)
-      if (!codes.length) {
-        setError('No QR code detected in that image.')
-        return
-      }
-      setTokenInput(extractToken(codes[0].rawValue))
-      setMessage('QR code detected — click Verify Presentation to redeem.')
-    } catch {
-      setError('Could not read QR image. Try pasting the QR link directly.')
-    }
-  }
+    setTokenInput(extractToken(raw))
+    setMessage('QR scanned — click Verify Presentation to redeem.')
+  }, [])
 
   const handleCheckStatus = async (e) => {
     e.preventDefault()
@@ -261,11 +246,15 @@ export default function VerifierPage() {
             <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#0D9488] text-white text-sm font-semibold hover:bg-teal-700">
               Verify Presentation
             </button>
-            <label className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer">
-              <QrCode className="w-4 h-4 text-[#0D9488]" /> Scan QR Image
-              <input type="file" accept="image/*" className="hidden" onChange={handleScanQrImage} />
-            </label>
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#0D9488] bg-teal-50 text-teal-900 text-xs font-bold hover:bg-teal-100"
+            >
+              <Camera className="w-4 h-4 text-[#0D9488]" /> Scan QR (Camera)
+            </button>
           </div>
+          <QrCameraModal open={cameraOpen} onClose={() => setCameraOpen(false)} onScan={handleCameraScan} />
 
           {result && (
             <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-sm">
