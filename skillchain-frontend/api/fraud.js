@@ -1,6 +1,13 @@
+import { verifyFirebaseBearer } from './_auth.js'
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' })
+  }
+
+  const authCheck = await verifyFirebaseBearer(req)
+  if (!authCheck.ok) {
+    return res.status(authCheck.status).json({ error: authCheck.error, external_llm_used: false })
   }
 
   const apiKey = (process.env.GEMINI_API_KEY || '').trim()

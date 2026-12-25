@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Camera, RefreshCw, Sparkles, X, Loader2, AlertCircle, CheckCircle2, ScanLine } from 'lucide-react'
+import { fbAuth } from '../../services/firebaseClient'
 
 export default function LiveAiDocScanner({ open, onClose, onResult }) {
   const videoRef = useRef(null)
@@ -48,9 +49,13 @@ export default function LiveAiDocScanner({ open, onClose, onResult }) {
       const dataUrl = c.toDataURL('image/jpeg', 0.85)
       const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '')
 
+      const idToken = await fbAuth.currentUser?.getIdToken()
       const resp = await fetch('/api/fraud', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
         body: JSON.stringify({
           filename: 'live-camera-capture.jpg',
           mime_type: 'image/jpeg',

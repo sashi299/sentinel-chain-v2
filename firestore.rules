@@ -325,7 +325,7 @@ service cloud.firestore {
     }
 
     match /assets/{assetId} {
-      allow read: if isAuthenticated();
+      allow read: if isAuthenticated() && (resource.data.owner_id == request.auth.uid || isAdmin());
       allow create: if isAuthenticated()
         && isValidAsset(request.resource.data)
         && request.resource.data.owner_id == request.auth.uid
@@ -336,7 +336,6 @@ service cloud.firestore {
         && (
           resource.data.owner_id == request.auth.uid
           || isAdmin()
-          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['access_count'])
         );
       allow delete: if false;
     }
@@ -720,10 +719,10 @@ service cloud.firestore {
         'presentation_id', 'token_hash', 'request_id', 'holder_user_id',
         'verifier_org_id', 'credential_id', 'payload_sha256_hash', 'disclosed_claims',
         'disclosure_mode', 'max_uses', 'use_count', 'revoked', 'expires_at',
-        'last_used_at', 'created_at',
+        'expires_at_ts', 'last_used_at', 'created_at',
         'transfer_ciphertext_b64', 'transfer_filename', 'transfer_mime_type'
       ];
-      return data.keys().size() <= 18
+      return data.keys().size() <= 19
         && hasOnlyAllowedFields(allowed)
         && hasRequiredFields(['token_hash', 'holder_user_id', 'verifier_org_id', 'use_count', 'max_uses'])
         && data.token_hash == tokenHash
@@ -735,6 +734,7 @@ service cloud.firestore {
         && data.max_uses is int && data.max_uses in [1, 5]
         && data.use_count is int && data.use_count >= 0 && data.use_count <= data.max_uses
         && sc2ValidOptBool(data, 'revoked')
+        && (!('expires_at_ts' in data) || data.expires_at_ts == null || data.expires_at_ts is timestamp)
         && validOptStr(data, 'transfer_ciphertext_b64', 720000)
         && validOptStr(data, 'transfer_filename', 255)
         && validOptStr(data, 'transfer_mime_type', 120);
@@ -824,7 +824,13 @@ service cloud.firestore {
     }
 
     match /sc2_credentials/{credentialId} {
-      allow get: if true;
+      allow get: if isAuthenticated() && (
+        resource.data.holder_user_id == request.auth.uid
+        || sc2BelongsToOrg(resource.data.issuer_org_id)
+        || sc2IsActiveIssuer()
+        || sc2IsActiveVerifier()
+        || sc2IsAdmin()
+      );
       allow list: if isAuthenticated() && (
         resource.data.holder_user_id == request.auth.uid
         || sc2BelongsToOrg(resource.data.issuer_org_id)
@@ -907,6 +913,7 @@ service cloud.firestore {
         && sc2TokenCredentialMatches(request.resource.data);
       allow update: if isValidSc2PresentationToken(request.resource.data, tokenHash)
         && (!('revoked' in resource.data) || resource.data.revoked == false)
+        && (!('expires_at_ts' in resource.data) || resource.data.expires_at_ts == null || request.time < resource.data.expires_at_ts)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['use_count', 'last_used_at'])
         && (
           (

@@ -17,6 +17,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
 } from 'firebase/firestore'
@@ -838,6 +839,7 @@ export async function firebaseAxiosAdapter(config) {
         use_count: 0,
         revoked: false,
         expires_at: expiresAt,
+        expires_at_ts: Timestamp.fromDate(new Date(expiresAt)),
         last_used_at: null,
         created_at: nowIso(),
       }
@@ -922,6 +924,7 @@ export async function firebaseAxiosAdapter(config) {
         use_count: 0,
         revoked: false,
         expires_at: expiresAt,
+        expires_at_ts: Timestamp.fromDate(new Date(expiresAt)),
         last_used_at: null,
         created_at: nowIso(),
       }
@@ -998,6 +1001,7 @@ export async function firebaseAxiosAdapter(config) {
         use_count: 0,
         revoked: false,
         expires_at: expiresAt,
+        expires_at_ts: Timestamp.fromDate(new Date(expiresAt)),
         last_used_at: null,
         created_at: nowIso(),
         ...(transferCipherB64 ? {
@@ -1342,9 +1346,10 @@ export async function firebaseAxiosAdapter(config) {
 
       // Try real server-side Gemini API (/api/assistant Vercel Serverless Function) first
       try {
+        const idToken = await fbUser.getIdToken()
         const aiResp = await fetch('/api/assistant', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
           body: JSON.stringify({
             query: reqQuery,
             workflow_id: body.workflow_id || wf.workflow_id,
@@ -1451,9 +1456,13 @@ export async function firebaseAxiosAdapter(config) {
       }
 
       try {
+        const idToken = await fbAuth.currentUser?.getIdToken()
         const aiResp = await fetch('/api/fraud', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
           body: JSON.stringify({
             filename: file.name,
             mime_type: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'),
