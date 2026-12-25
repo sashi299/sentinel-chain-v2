@@ -30,14 +30,19 @@ export default async function handler(req, res) {
         ? 'This is a LIVE WEBCAM frame. First detect whether a person is holding a clear physical/screen document, certificate, ID card, marksheet, or paper in the camera frame.'
         : 'Inspect the attached certificate/document carefully for visual tampering, inconsistent fonts/alignment, editing artifacts, missing issuer details, and extract key summary metadata.',
       'Be honest: AI inspection is advisory risk analysis, never cryptographic proof of authenticity.',
+      'Score risk_percent accurately using this exact rubric (do NOT always return 15):',
+      '- 2 to 18: Clean, consistent layout, official-looking typography, seal/signature aligned, no visible edits.',
+      '- 20 to 48: Minor issues such as low resolution, glare, skewed angle, partial crop, missing date/serial, or informal formatting.',
+      '- 50 to 74: Notable red flags such as inconsistent fonts, misaligned numbers/dates, re-saved PDF metadata, or blurry edited patches.',
+      '- 75 to 98: Strong signs of alteration, pasted/overlaid text, placeholder/fake/sample text, or missing core authority elements.',
       'Output ONLY valid JSON matching this exact schema:',
       '{',
       '  "document_detected": boolean (true ONLY if a readable document/card/certificate is clearly visible),',
-      '  "risk_percent": integer (0 to 100),',
+      '  "risk_percent": integer (0 to 100 — follow the rubric above strictly),',
       '  "level": "LOW" | "MEDIUM" | "HIGH",',
       '  "document_type": string (e.g. "Degree Certificate", "ID Card", "Marksheet", or "No document visible"),',
       '  "extracted_summary": { "title": string, "issuer": string, "recipient_or_subject": string },',
-      '  "reasons": [string (concise specific observations, 2 to 5 items)],',
+      '  "reasons": [string (concise specific observations unique to this document, 2 to 5 items)],',
       '  "note": string (1 sentence advisory summary)',
       '}',
       `Filename: ${filename}`,
@@ -61,7 +66,7 @@ export default async function handler(req, res) {
             },
           ],
           generationConfig: {
-            temperature: 0.15,
+            temperature: 0.25,
             responseMimeType: 'application/json',
           },
         }),
@@ -80,8 +85,14 @@ export default async function handler(req, res) {
 
     const data = await resp.json()
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}'
-    const parsed = JSON.parse(rawText)
-    const risk = Math.min(100, Math.max(0, Math.round(Number(parsed.risk_percent ?? 15))))
+    const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim()
+    const parsed = JSON.parse(cleaned)
+    const rawRisk = Number(parsed.risk_percent)
+    const hasValidRisk = Number.isFinite(rawRisk) && rawRisk >= 0 && rawRisk <= 100
+    const flagBoost = Math.min(40, metadataFlags.length * 18)
+    const risk = hasValidRisk
+      ? Math.min(100, Math.max(0, Math.round(rawRisk)))
+      : Math.min(95, Math.max(5, 8 + flagBoost))
     const level = ['LOW', 'MEDIUM', 'HIGH'].includes(String(parsed.level || '').toUpperCase())
       ? String(parsed.level).toUpperCase()
       : risk >= 70
