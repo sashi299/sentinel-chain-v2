@@ -720,9 +720,10 @@ service cloud.firestore {
         'presentation_id', 'token_hash', 'request_id', 'holder_user_id',
         'verifier_org_id', 'credential_id', 'payload_sha256_hash', 'disclosed_claims',
         'disclosure_mode', 'max_uses', 'use_count', 'revoked', 'expires_at',
-        'last_used_at', 'created_at'
+        'last_used_at', 'created_at',
+        'transfer_ciphertext_b64', 'transfer_filename', 'transfer_mime_type'
       ];
-      return data.keys().size() <= 15
+      return data.keys().size() <= 18
         && hasOnlyAllowedFields(allowed)
         && hasRequiredFields(['token_hash', 'holder_user_id', 'verifier_org_id', 'use_count', 'max_uses'])
         && data.token_hash == tokenHash
@@ -733,7 +734,10 @@ service cloud.firestore {
         && sc2ValidOptMap(data, 'disclosed_claims', 50)
         && data.max_uses is int && data.max_uses in [1, 5]
         && data.use_count is int && data.use_count >= 0 && data.use_count <= data.max_uses
-        && sc2ValidOptBool(data, 'revoked');
+        && sc2ValidOptBool(data, 'revoked')
+        && validOptStr(data, 'transfer_ciphertext_b64', 720000)
+        && validOptStr(data, 'transfer_filename', 255)
+        && validOptStr(data, 'transfer_mime_type', 120);
     }
 
     function isValidSc2AuditLog(data) {

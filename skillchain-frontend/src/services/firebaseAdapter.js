@@ -180,6 +180,39 @@ async function decryptFileAesGcm(uid, cipherB64) {
   )
 }
 
+async function encryptWithOneTimeKey(arrayBuf) {
+  const rawKey = crypto.getRandomValues(new Uint8Array(32))
+  const key = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['encrypt'])
+  const nonce = crypto.getRandomValues(new Uint8Array(12))
+  const ctBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: nonce, additionalData: GCM_MAGIC, tagLength: 128 },
+    key,
+    arrayBuf
+  )
+  const ct = new Uint8Array(ctBuf)
+  const combined = new Uint8Array(GCM_MAGIC.length + nonce.length + ct.length)
+  combined.set(GCM_MAGIC, 0)
+  combined.set(nonce, GCM_MAGIC.length)
+  combined.set(ct, GCM_MAGIC.length + nonce.length)
+  const keyB64Url = bytesToBase64(rawKey).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return { ciphertextB64: bytesToBase64(combined), transferKeyB64: keyB64Url }
+}
+
+async function decryptWithOneTimeKey(transferKeyB64Url, cipherB64) {
+  const padded = transferKeyB64Url.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((transferKeyB64Url.length + 3) % 4)
+  const rawKey = base64ToBytes(padded)
+  const key = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['decrypt'])
+  const blob = base64ToBytes(cipherB64)
+  if (blob.length < GCM_MAGIC.length + 12 + 16) throw new Error('Encrypted transfer payload is corrupted.')
+  const nonce = blob.slice(GCM_MAGIC.length, GCM_MAGIC.length + 12)
+  const ct = blob.slice(GCM_MAGIC.length + 12)
+  return crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: nonce, additionalData: GCM_MAGIC, tagLength: 128 },
+    key,
+    ct
+  )
+}
+
 const isJunkTestCred = (c) => {
   const id = String(c?.credential_id || '')
   return (
@@ -930,6 +963,23 @@ export async function firebaseAxiosAdapter(config) {
         verification_status: 'UNVERIFIED_UPLOAD',
       }
 
+      let transferCipherB64 = null
+      let transferKeyB64 = null
+      let transferFilename = null
+      let transferMimeType = null
+      if (d.ciphertext_b64 && d.ciphertext_b64.length <= 700000) {
+        try {
+          const plainBuf = await decryptFileAesGcm(fbUser.uid, d.ciphertext_b64)
+          const enc = await encryptWithOneTimeKey(plainBuf)
+          transferCipherB64 = enc.ciphertextB64
+          transferKeyB64 = enc.transferKeyB64
+          transferFilename = String(d.original_filename || d.filename || 'document').slice(0, 200)
+          transferMimeType = String(d.mime_type || d.content_type || 'application/octet-stream').slice(0, 120)
+        } catch {
+          // If browser vault key unavailable, fall back to hash-only share
+        }
+      }
+
       const rawToken = randomToken(32)
       const tokenHash = await sha256Hex(rawToken)
       const payloadSha256 = await sha256Hex(canonicalJson(disclosed))
@@ -943,19 +993,24 @@ export async function firebaseAxiosAdapter(config) {
         holder_user_id: fbUser.uid,
         verifier_org_id: 'issuer_only_share',
         disclosed_claims: disclosed,
-        disclosure_mode: 'issuer_only_doc_hash_1x_qr',
+        disclosure_mode: transferCipherB64 ? 'issuer_only_e2e_file_1x_qr' : 'issuer_only_doc_hash_1x_qr',
         max_uses: 1,
         use_count: 0,
         revoked: false,
         expires_at: expiresAt,
         last_used_at: null,
         created_at: nowIso(),
+        ...(transferCipherB64 ? {
+          transfer_ciphertext_b64: transferCipherB64,
+          transfer_filename: transferFilename,
+          transfer_mime_type: transferMimeType,
+        } : {}),
       }
       await setDoc(doc(fbDb, 'sc2_presentation_tokens', tokenHash), pres)
 
-      const qrPayload = `SENTINEL1X:${rawToken}`
+      const qrPayload = transferKeyB64 ? `SENTINEL1X:${rawToken}:${transferKeyB64}` : `SENTINEL1X:${rawToken}`
       const qrB64 = await generateQrPngBase64(qrPayload)
-      await writeAudit(fbUser.uid, 'DOCUMENT_SHARE_QR_CREATED', { document_id: docId, sha256_hash: d.sha256_hash, payload_sha256_hash: payloadSha256, expires_at: expiresAt })
+      await writeAudit(fbUser.uid, 'DOCUMENT_SHARE_QR_CREATED', { document_id: docId, sha256_hash: d.sha256_hash, payload_sha256_hash: payloadSha256, file_attached: Boolean(transferCipherB64), expires_at: expiresAt })
 
       return makeAxiosResponse(config, 200, {
         presentation_id: presId,
@@ -965,15 +1020,19 @@ export async function firebaseAxiosAdapter(config) {
         disclosed_claim_keys: Object.keys(disclosed),
         disclosure_mode: pres.disclosure_mode,
         payload_sha256_hash: payloadSha256,
+        file_attached: Boolean(transferCipherB64),
         expires_at: expiresAt,
       })
     }
 
-    // ---- ISSUER-ONLY 1x QR REDEEM (Strictly active Issuer + Hash Integrity Check!) ----
+    // ---- ISSUER-ONLY 1x QR REDEEM (Strictly active Issuer + Hash Integrity Check + E2E File Decrypt!) ----
     if (method === 'POST' && path === '/api/consent/presentations/redeem-issuer') {
       const { fbUser, profile } = await requireProfile(config, ['issuer'])
       const org = await requireActiveOrg(config, profile, 'issuer')
-      const rawToken = String(body.presentation_token || '').trim()
+      const rawCombined = String(body.presentation_token || '').trim()
+      const [rawTokenPart, transferKeyPart] = rawCombined.split(':')
+      const rawToken = String(rawTokenPart || '').trim()
+      const transferKey = String(transferKeyPart || body.transfer_key || '').trim()
       if (rawToken.length < 16) throw makeAxiosError(config, 400, 'Invalid SENTINEL1X QR token.')
       const tokenHash = await sha256Hex(rawToken)
       const pRef = doc(fbDb, 'sc2_presentation_tokens', tokenHash)
@@ -1002,7 +1061,27 @@ export async function firebaseAxiosAdapter(config) {
         throw makeAxiosError(config, 409, 'SECURITY ALERT: Transferred payload SHA-256 hash mismatch! Data may be tampered.')
       }
 
-      await writeAudit(fbUser.uid, 'ISSUER_QR_REDEEMED', { presentation_id: pres.presentation_id, payload_sha256_hash: computedPayloadHash }, pres.credential_id || null, org.org_id)
+      let transferredFile = null
+      if (pres.transfer_ciphertext_b64 && transferKey) {
+        try {
+          const plainBuf = await decryptWithOneTimeKey(transferKey, pres.transfer_ciphertext_b64)
+          const decryptedHash = await sha256Hex(plainBuf)
+          const expectedDocHash = pres.disclosed_claims?.sha256_hash || ''
+          if (expectedDocHash && decryptedHash !== expectedDocHash) {
+            throw new Error('Decrypted file SHA-256 hash mismatch!')
+          }
+          transferredFile = {
+            filename: pres.transfer_filename || pres.disclosed_claims?.filename || 'document',
+            mime_type: pres.transfer_mime_type || 'application/octet-stream',
+            file_base64: bytesToBase64(new Uint8Array(plainBuf)),
+            sha256_verified: true,
+          }
+        } catch {
+          transferredFile = null
+        }
+      }
+
+      await writeAudit(fbUser.uid, 'ISSUER_QR_REDEEMED', { presentation_id: pres.presentation_id, payload_sha256_hash: computedPayloadHash, file_decrypted: Boolean(transferredFile) }, pres.credential_id || null, org.org_id)
 
       if (!pres.credential_id) {
         const docHash = pres.disclosed_claims?.sha256_hash || ''
@@ -1010,13 +1089,16 @@ export async function firebaseAxiosAdapter(config) {
           credential_id: null,
           verification: {
             outcome: 'DOCUMENT_HASH_VERIFIED',
-            reason: 'Issuer-only 1× QR redeemed & SHA-256 hash integrity verified (self-uploaded file — NOT yet issuer-signed).',
+            reason: transferredFile
+              ? 'Issuer-only 1× QR redeemed! Original file decrypted via one-time key & SHA-256 verified.'
+              : 'Issuer-only 1× QR redeemed & SHA-256 hash integrity verified (self-uploaded file — NOT yet issuer-signed).',
             chain_status: 'NOT_ANCHORED',
             checks: {},
           },
           disclosed_claims: pres.disclosed_claims,
           disclosure_mode: pres.disclosure_mode,
           hash_integrity_verified: true,
+          transferred_file: transferredFile,
           token_sha256_hash: tokenHash,
           transfer_payload_sha256: computedPayloadHash,
           commitment_hash: docHash ? `0x${docHash}` : null,

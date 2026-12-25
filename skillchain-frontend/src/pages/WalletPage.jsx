@@ -233,7 +233,7 @@ export default function WalletPage() {
         <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] cursor-pointer">
           <FileUp className="w-4 h-4" />
           {uploading ? 'Encrypting & Uploading...' : 'Upload Document'}
-          <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" className="hidden" onChange={handleUpload} disabled={uploading} />
+          <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.ppt,.pptx,.doc,.docx" className="hidden" onChange={handleUpload} disabled={uploading} />
         </label>
       </div>
 
@@ -417,7 +417,7 @@ export default function WalletPage() {
             </div>
             {docs.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
-                No documents uploaded. PDF/image uploads (≤ 500 KB) are encrypted with AES-256-GCM right in your browser before storage.
+                No documents uploaded. PDF, PPT/PPTX, DOC/DOCX, or image uploads (≤ 500 KB) are encrypted with AES-256-GCM right in your browser before storage.
               </div>
             ) : (
               <div className="space-y-3">

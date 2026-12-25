@@ -40,6 +40,20 @@ export default function IssuerPage() {
   const [cameraOpen, setCameraOpen] = useState(false)
   const [scanModal, setScanModal] = useState(null)
 
+  const handleDownloadOriginalFile = (tf) => {
+    if (!tf?.file_base64) return
+    const bin = atob(tf.file_base64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    const blob = new Blob([bytes], { type: tf.mime_type || 'application/octet-stream' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = tf.filename || 'document'
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   const handleDownloadProofReceipt = (scanData) => {
     const receipt = {
       type: 'SentinelChainVerifiedProofReceipt',
@@ -303,12 +317,21 @@ export default function IssuerPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   {!scanModal.loading && scanModal.data && (
                     <>
+                      {scanModal.data.transferred_file && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadOriginalFile(scanModal.data.transferred_file)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700 transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download {scanModal.data.transferred_file.filename}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleDownloadProofReport(scanModal.data)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700 transition-colors"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0D9488] text-teal-800 bg-teal-50 text-xs font-bold hover:bg-teal-100 transition-colors"
                       >
-                        <Download className="w-3.5 h-3.5" /> Download Report (.txt)
+                        <Download className="w-3.5 h-3.5" /> Report (.txt)
                       </button>
                       <button
                         type="button"
