@@ -178,9 +178,12 @@ export default function VerifyPage() {
                   ))}
                 </dl>
               </div>
-              <p className="text-[11px] text-slate-500 font-mono break-all">
-                Commitment: {qrResult.commitment_hash} · Uses remaining: <strong>0 (Consumed)</strong>
-              </p>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1 text-[11px] text-slate-600 font-mono break-all">
+                <div>Token SHA-256 (stored only as hash): <strong className="text-slate-900">{qrResult.token_sha256_hash || '—'}</strong></div>
+                <div>Disclosed Claims SHA-256: <strong className="text-slate-900">{qrResult.transfer_payload_sha256 || '—'}</strong></div>
+                <div>Credential Commitment: <strong className="text-slate-900">{qrResult.commitment_hash}</strong></div>
+                <div>Status: <strong className="text-teal-700">Consumed (0 uses remaining · replay blocked)</strong></div>
+              </div>
             </div>
           )}
         </div>

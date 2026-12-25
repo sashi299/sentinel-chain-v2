@@ -1,6 +1,6 @@
 import React from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { Menu, Shield, PlayCircle } from 'lucide-react'
+import { Menu, Shield } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
 export default function Navbar({ onToggleSidebar = () => {} }) {
@@ -22,19 +22,11 @@ export default function Navbar({ onToggleSidebar = () => {} }) {
           <span>SENTINEL CHAIN</span>
         </Link>
         <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700 px-2.5 py-1 rounded-md border border-slate-200">
-          Prototype · Zero PII On-Chain
+          {auth?.isAuthenticated ? `${auth.canonicalRole?.replace('_', ' ')} Workspace` : 'Zero PII · 1× QR Proof'}
         </span>
       </div>
 
       <div className="flex items-center gap-3 ml-auto">
-        {location.pathname !== '/demo' && (
-          <Link
-            to="/demo"
-            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 text-xs font-bold hover:bg-teal-100 transition-colors"
-          >
-            <PlayCircle className="w-3.5 h-3.5" /> Guided Demo
-          </Link>
-        )}
 
         {!auth?.isAuthenticated ? (
           <>

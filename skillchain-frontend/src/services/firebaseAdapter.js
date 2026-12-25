@@ -896,6 +896,8 @@ export async function firebaseAxiosAdapter(config) {
         verification,
         disclosed_claims: pres.disclosed_claims,
         disclosure_mode: pres.disclosure_mode,
+        token_sha256_hash: tokenHash,
+        transfer_payload_sha256: await sha256Hex(canonicalJson(pres.disclosed_claims)),
         commitment_hash: vc.commitment_hash,
         source_document_sha256: vc.source_document_sha256 || null,
         chain_status: vc.chain_status || 'NOT_ANCHORED',

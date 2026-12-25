@@ -434,37 +434,102 @@ service cloud.firestore {
     //     metadata (opt map <= 40), timestamp (opt ISO string)
 
     // ---- SentinelChain v2 (sc2_*) Helper Functions ----
+    function sc2UserPath() {
+      return /databases/$(database)/documents/sc2_users/$(request.auth.uid);
+    }
     function sc2UserDoc() {
-      return get(/databases/$(database)/documents/sc2_users/$(request.auth.uid)).data;
+      return get(sc2UserPath()).data;
     }
     function sc2HasUser() {
-      return isAuthenticated()
-        && exists(/databases/$(database)/documents/sc2_users/$(request.auth.uid));
+      return isAuthenticated() && exists(sc2UserPath());
+    }
+    function sc2CheckAdmin(uid) {
+      let userPath = /databases/$(database)/documents/sc2_users/$(uid);
+      return uid == 'ZCjwZrZQ4qeLwPRu0Oq3JrGFv2i1'
+        || (exists(userPath) && get(userPath).data.role == 'platform_admin');
     }
     function sc2IsAdmin() {
-      return isAuthenticated()
-        && (
-          request.auth.uid == 'ZCjwZrZQ4qeLwPRu0Oq3JrGFv2i1'
-          || (sc2HasUser() && sc2UserDoc().role == 'platform_admin')
-        );
+      return isAuthenticated() && sc2CheckAdmin(request.auth.uid);
+    }
+    function sc2UserInOrg(orgId) {
+      let u = sc2UserDoc();
+      return u.org_id is string && u.org_id == orgId;
+    }
+    function sc2BelongsToOrg(orgId) {
+      return sc2HasUser() && sc2UserInOrg(orgId);
+    }
+    function sc2OrgActiveForRole(orgPath, allowedOrgTypes) {
+      let org = get(orgPath).data;
+      return org.status == 'active' && org.org_type in allowedOrgTypes;
+    }
+    function sc2CheckOrgActiveForRole(orgId, allowedOrgTypes) {
+      let orgPath = /databases/$(database)/documents/sc2_organizations/$(orgId);
+      return exists(orgPath) && sc2OrgActiveForRole(orgPath, allowedOrgTypes);
+    }
+    function sc2CheckActiveRole(expectedRole, allowedOrgTypes) {
+      let u = sc2UserDoc();
+      return u.role == expectedRole
+        && (!('is_active' in u) || u.is_active == true)
+        && u.org_id is string
+        && sc2CheckOrgActiveForRole(u.org_id, allowedOrgTypes);
+    }
+    function sc2CheckActiveRoleForOrg(orgId, expectedRole, allowedOrgTypes) {
+      let u = sc2UserDoc();
+      return u.role == expectedRole
+        && (!('is_active' in u) || u.is_active == true)
+        && u.org_id is string
+        && u.org_id == orgId
+        && sc2CheckOrgActiveForRole(u.org_id, allowedOrgTypes);
     }
     function sc2IsActiveIssuer() {
-      return sc2HasUser()
-        && sc2UserDoc().role == 'issuer'
-        && (!('is_active' in sc2UserDoc()) || sc2UserDoc().is_active == true)
-        && sc2UserDoc().org_id is string
-        && exists(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id))
-        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.status == 'active'
-        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.org_type in ['issuer', 'authority'];
+      return sc2HasUser() && sc2CheckActiveRole('issuer', ['issuer', 'authority']);
+    }
+    function sc2IsActiveIssuerForOrg(orgId) {
+      return sc2HasUser() && sc2CheckActiveRoleForOrg(orgId, 'issuer', ['issuer', 'authority']);
     }
     function sc2IsActiveVerifier() {
-      return sc2HasUser()
-        && sc2UserDoc().role == 'verifier'
-        && (!('is_active' in sc2UserDoc()) || sc2UserDoc().is_active == true)
-        && sc2UserDoc().org_id is string
-        && exists(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id))
-        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.status == 'active'
-        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.org_type in ['verifier', 'authority'];
+      return sc2HasUser() && sc2CheckActiveRole('verifier', ['verifier', 'authority']);
+    }
+    function sc2IsActiveVerifierForOrg(orgId) {
+      return sc2HasUser() && sc2CheckActiveRoleForOrg(orgId, 'verifier', ['verifier', 'authority']);
+    }
+    function sc2OrgMatchesPendingSignup(orgPath, role) {
+      let org = get(orgPath).data;
+      return org.status == 'pending' && org.org_type == role;
+    }
+    function sc2CheckPendingSignupOrg(orgId, role) {
+      let orgPath = /databases/$(database)/documents/sc2_organizations/$(orgId);
+      return exists(orgPath) && sc2OrgMatchesPendingSignup(orgPath, role);
+    }
+    function sc2VerifyPendingRequestDoc(reqPath, verifierOrgId) {
+      let req = get(reqPath).data;
+      return req.holder_user_id == request.auth.uid
+        && req.verifier_org_id == verifierOrgId
+        && req.status == 'PENDING';
+    }
+    function sc2CheckPendingRequest(reqId, verifierOrgId) {
+      let reqPath = /databases/$(database)/documents/sc2_verification_requests/$(reqId);
+      return exists(reqPath) && sc2VerifyPendingRequestDoc(reqPath, verifierOrgId);
+    }
+    function sc2TokenRequestMatches(data) {
+      return !('request_id' in data)
+        || (
+          data.request_id is string
+          && data.request_id.size() >= 1 && data.request_id.size() <= 128
+          && sc2CheckPendingRequest(data.request_id, data.verifier_org_id)
+        );
+    }
+    function sc2CheckCredentialOwner(credId) {
+      let credPath = /databases/$(database)/documents/sc2_credentials/$(credId);
+      return exists(credPath) && get(credPath).data.holder_user_id == request.auth.uid;
+    }
+    function sc2TokenCredentialMatches(data) {
+      return !('credential_id' in data)
+        || (
+          data.credential_id is string
+          && data.credential_id.size() >= 1 && data.credential_id.size() <= 128
+          && sc2CheckCredentialOwner(data.credential_id)
+        );
     }
     function sc2ValidOptBool(data, field) {
       return !(field in data) || data[field] == null || data[field] is bool;
@@ -492,9 +557,7 @@ service cloud.firestore {
           && data.org_id is string
           && data.org_id.size() >= 1
           && data.org_id.size() <= 128
-          && exists(/databases/$(database)/documents/sc2_organizations/$(data.org_id))
-          && get(/databases/$(database)/documents/sc2_organizations/$(data.org_id)).data.status == 'pending'
-          && get(/databases/$(database)/documents/sc2_organizations/$(data.org_id)).data.org_type == data.role
+          && sc2CheckPendingSignupOrg(data.org_id, data.role)
         );
     }
 
@@ -583,29 +646,19 @@ service cloud.firestore {
         'extracted_fields', 'reviewed_fields', 'human_reviewed_fields',
         'is_deleted', 'created_at', 'updated_at', 'deleted_at'
       ];
-      return hasOnlyAllowedFields(allowed)
+      return data.keys().size() <= 21
+        && hasOnlyAllowedFields(allowed)
         && hasRequiredFields(['owner_user_id', 'size_bytes', 'sha256_hash', 'verification_status'])
         && (!('document_id' in data) || data.document_id == docId)
         && validStr(data.owner_user_id, 1, 128)
-        && validOptStr(data, 'title', 255)
-        && validOptStr(data, 'document_type', 80)
-        && validOptStr(data, 'filename', 255)
-        && validOptStr(data, 'original_filename', 255)
-        && validOptStr(data, 'storage_filename', 255)
-        && validOptStr(data, 'content_type', 120)
-        && validOptStr(data, 'mime_type', 120)
         && data.size_bytes is int && data.size_bytes >= 0 && data.size_bytes <= 5242880
         && validStr(data.sha256_hash, 32, 128)
-        && validOptStr(data, 'encryption_mode', 120)
         && validStr(data.verification_status, 1, 40)
         && validOptStr(data, 'ciphertext_b64', 720000)
         && sc2ValidOptMap(data, 'extracted_fields', 100)
         && sc2ValidOptMap(data, 'reviewed_fields', 100)
         && sc2ValidOptMap(data, 'human_reviewed_fields', 100)
-        && sc2ValidOptBool(data, 'is_deleted')
-        && sc2ValidOptIsoDate(data, 'created_at')
-        && sc2ValidOptIsoDate(data, 'updated_at')
-        && sc2ValidOptIsoDate(data, 'deleted_at');
+        && sc2ValidOptBool(data, 'is_deleted');
     }
 
     function isValidSc2Credential(data, credentialId) {
@@ -620,51 +673,19 @@ service cloud.firestore {
         'chain_status', 'chain_network', 'chain_tx_hash', 'contract_address', 'explorer_url',
         'valid_from', 'valid_until', 'is_demo', 'issued_at', 'created_at'
       ];
-      return hasOnlyAllowedFields(allowed)
+      return data.keys().size() <= 45
+        && hasOnlyAllowedFields(allowed)
         && hasRequiredFields(['issuer_org_id', 'holder_user_id', 'status'])
         && (!('credential_id' in data) || data.credential_id == credentialId)
-        && validOptStr(data, 'credential_ref', 128)
-        && validOptStr(data, 'schema_id', 128)
-        && validOptStr(data, 'schema_version', 40)
-        && validOptStr(data, 'schema_ref', 128)
-        && validStr(data.issuer_org_id, 1, 128)
-        && validOptStr(data, 'issuer_org_ref', 128)
-        && validOptStr(data, 'issuer_name', 160)
-        && validOptStr(data, 'issuer_did', 220)
-        && validOptStr(data, 'issuer_user_id', 128)
-        && sc2ValidOptBool(data, 'issuer_suspended')
-        && validStr(data.holder_user_id, 1, 128)
-        && validOptStr(data, 'holder_email', 255)
-        && validOptStr(data, 'holder_ref', 220)
-        && validOptStr(data, 'source_document_id', 128)
-        && validOptStr(data, 'source_document_sha256', 128)
+        && data.issuer_org_id is string && data.issuer_org_id.size() >= 1 && data.issuer_org_id.size() <= 128
+        && data.holder_user_id is string && data.holder_user_id.size() >= 1 && data.holder_user_id.size() <= 128
+        && data.status in ['ACTIVE', 'REVOKED']
         && sc2ValidOptMap(data, 'claims', 50)
         && sc2ValidOptMap(data, 'credential_json', 50)
-        && validOptStr(data, 'commitment_hash', 128)
-        && validOptStr(data, 'nonce_hex', 256)
-        && validOptStr(data, 'payload_digest', 128)
-        && validOptStr(data, 'payload_hash', 128)
         && sc2ValidOptMap(data, 'proof', 20)
-        && validOptStr(data, 'key_id', 128)
-        && validOptStr(data, 'signing_mode', 40)
+        && sc2ValidOptBool(data, 'issuer_suspended')
         && sc2ValidOptBool(data, 'pqc_signed')
-        && validOptStr(data, 'pqc_algorithm', 80)
-        && validOptStr(data, 'pqc_note', 500)
-        && data.status in ['ACTIVE', 'REVOKED']
-        && validOptStr(data, 'revoked_reason', 500)
-        && validOptStr(data, 'revocation_reason', 500)
-        && validOptStr(data, 'revoked_by', 128)
-        && sc2ValidOptIsoDate(data, 'revoked_at')
-        && validOptStr(data, 'chain_status', 40)
-        && validOptStr(data, 'chain_network', 80)
-        && validOptStr(data, 'chain_tx_hash', 128)
-        && validOptStr(data, 'contract_address', 128)
-        && validOptStr(data, 'explorer_url', 500)
-        && sc2ValidOptIsoDate(data, 'valid_from')
-        && sc2ValidOptIsoDate(data, 'valid_until')
-        && sc2ValidOptBool(data, 'is_demo')
-        && sc2ValidOptIsoDate(data, 'issued_at')
-        && sc2ValidOptIsoDate(data, 'created_at');
+        && sc2ValidOptBool(data, 'is_demo');
     }
 
     function isValidSc2VerificationRequest(data, requestId) {
@@ -700,23 +721,17 @@ service cloud.firestore {
         'verifier_org_id', 'credential_id', 'disclosed_claims', 'disclosure_mode',
         'max_uses', 'use_count', 'revoked', 'expires_at', 'last_used_at', 'created_at'
       ];
-      return hasOnlyAllowedFields(allowed)
+      return data.keys().size() <= 14
+        && hasOnlyAllowedFields(allowed)
         && hasRequiredFields(['token_hash', 'holder_user_id', 'verifier_org_id', 'use_count', 'max_uses'])
         && data.token_hash == tokenHash
         && validStr(data.token_hash, 32, 128)
-        && validOptStr(data, 'presentation_id', 128)
-        && validOptStr(data, 'request_id', 128)
         && validStr(data.holder_user_id, 1, 128)
         && validStr(data.verifier_org_id, 1, 128)
-        && validOptStr(data, 'credential_id', 128)
         && sc2ValidOptMap(data, 'disclosed_claims', 50)
-        && validOptStr(data, 'disclosure_mode', 64)
         && data.max_uses is int && data.max_uses in [1, 5]
         && data.use_count is int && data.use_count >= 0 && data.use_count <= data.max_uses
-        && sc2ValidOptBool(data, 'revoked')
-        && sc2ValidOptIsoDate(data, 'expires_at')
-        && sc2ValidOptIsoDate(data, 'last_used_at')
-        && sc2ValidOptIsoDate(data, 'created_at');
+        && sc2ValidOptBool(data, 'revoked');
     }
 
     function isValidSc2AuditLog(data) {
@@ -806,34 +821,31 @@ service cloud.firestore {
       allow get: if true;
       allow list: if isAuthenticated() && (
         resource.data.holder_user_id == request.auth.uid
-        || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.issuer_org_id == sc2UserDoc().org_id)
+        || sc2BelongsToOrg(resource.data.issuer_org_id)
         || sc2IsAdmin()
       );
-      allow create: if sc2IsActiveIssuer()
+      allow create: if request.resource.data.status == 'ACTIVE'
         && isValidSc2Credential(request.resource.data, credentialId)
-        && request.resource.data.issuer_org_id == sc2UserDoc().org_id
         && (!('issuer_user_id' in request.resource.data) || request.resource.data.issuer_user_id == request.auth.uid)
-        && request.resource.data.status == 'ACTIVE';
-      allow update: if sc2IsActiveIssuer()
-        && isValidSc2Credential(request.resource.data, credentialId)
-        && resource.data.issuer_org_id == sc2UserDoc().org_id
-        && resource.data.status == 'ACTIVE'
+        && sc2IsActiveIssuerForOrg(request.resource.data.issuer_org_id);
+      allow update: if resource.data.status == 'ACTIVE'
         && request.resource.data.status == 'REVOKED'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'revoked_reason', 'revoked_at']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'revoked_reason', 'revoked_at'])
+        && isValidSc2Credential(request.resource.data, credentialId)
+        && sc2IsActiveIssuerForOrg(resource.data.issuer_org_id);
       allow delete: if false;
     }
 
     match /sc2_verification_requests/{requestId} {
       allow read: if isAuthenticated() && (
         resource.data.holder_user_id == request.auth.uid
-        || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.verifier_org_id == sc2UserDoc().org_id)
+        || sc2BelongsToOrg(resource.data.verifier_org_id)
         || sc2IsAdmin()
       );
-      allow create: if sc2IsActiveVerifier()
+      allow create: if request.resource.data.status == 'PENDING'
         && isValidSc2VerificationRequest(request.resource.data, requestId)
-        && request.resource.data.verifier_org_id == sc2UserDoc().org_id
         && (!('verifier_user_id' in request.resource.data) || request.resource.data.verifier_user_id == request.auth.uid)
-        && request.resource.data.status == 'PENDING';
+        && sc2IsActiveVerifierForOrg(request.resource.data.verifier_org_id);
       allow update: if isAuthenticated()
         && isValidSc2VerificationRequest(request.resource.data, requestId)
         && areImmutableFieldsUnchanged([
@@ -849,9 +861,7 @@ service cloud.firestore {
             )
           )
           || (
-            sc2HasUser()
-            && sc2UserDoc().org_id is string
-            && resource.data.verifier_org_id == sc2UserDoc().org_id
+            sc2BelongsToOrg(resource.data.verifier_org_id)
             && resource.data.status in ['PENDING', 'APPROVED']
             && request.resource.data.status in ['CANCELLED', 'EXPIRED']
             && areImmutableFieldsUnchanged(['credential_id', 'approved_claims'])
@@ -865,7 +875,7 @@ service cloud.firestore {
         || (
           isAuthenticated() && (
             resource.data.holder_user_id == request.auth.uid
-            || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.verifier_org_id == sc2UserDoc().org_id)
+            || sc2BelongsToOrg(resource.data.verifier_org_id)
             || sc2IsAdmin()
           )
         );
@@ -873,9 +883,7 @@ service cloud.firestore {
       allow create: if isAuthenticated()
         && isValidSc2PresentationToken(request.resource.data, tokenHash)
         && request.resource.data.holder_user_id == request.auth.uid
-        && request.resource.data.token_hash == tokenHash
         && request.resource.data.use_count == 0
-        && request.resource.data.max_uses in [1, 5]
         && (
           request.resource.data.verifier_org_id != 'public_self_share'
           || (
@@ -885,31 +893,16 @@ service cloud.firestore {
           )
         )
         && (!('revoked' in request.resource.data) || request.resource.data.revoked == false)
-        && (
-          !('request_id' in request.resource.data)
-          || (
-            exists(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id))
-            && get(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id)).data.holder_user_id == request.auth.uid
-            && get(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id)).data.verifier_org_id == request.resource.data.verifier_org_id
-            && get(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id)).data.status == 'PENDING'
-          )
-        )
-        && (
-          !('credential_id' in request.resource.data)
-          || (
-            exists(/databases/$(database)/documents/sc2_credentials/$(request.resource.data.credential_id))
-            && get(/databases/$(database)/documents/sc2_credentials/$(request.resource.data.credential_id)).data.holder_user_id == request.auth.uid
-          )
-        );
+        && sc2TokenRequestMatches(request.resource.data)
+        && sc2TokenCredentialMatches(request.resource.data);
       allow update: if isValidSc2PresentationToken(request.resource.data, tokenHash)
         && (!('revoked' in resource.data) || resource.data.revoked == false)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['use_count', 'last_used_at'])
         && (
           (
-            sc2IsActiveVerifier()
-            && resource.data.verifier_org_id == sc2UserDoc().org_id
-            && resource.data.use_count < resource.data.max_uses
+            resource.data.use_count < resource.data.max_uses
             && request.resource.data.use_count == resource.data.use_count + 1
+            && sc2IsActiveVerifierForOrg(resource.data.verifier_org_id)
           )
           || (
             resource.data.verifier_org_id == 'public_self_share'

@@ -396,10 +396,14 @@ export default function WalletPage() {
                       )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {doc.download_available !== false && (
+                      {doc.download_available !== false ? (
                         <button onClick={() => handleDownload(doc)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold" aria-label={`Download ${doc.original_filename}`}>
                           <Download className="w-4 h-4" /> Download
                         </button>
+                      ) : (
+                        <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg">
+                          Hash only — re-upload ≤ 500 KB to download
+                        </span>
                       )}
                       <button onClick={() => handleDelete(doc.document_id)} className="p-2 rounded-lg border border-red-200 hover:bg-red-50 text-red-600" aria-label={`Delete ${doc.original_filename}`}>
                         <Trash2 className="w-4 h-4" />
