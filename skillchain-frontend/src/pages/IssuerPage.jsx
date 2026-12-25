@@ -5,7 +5,7 @@ import { listSchemas, listIssuedVCs, issueVC, revokeVC } from '../services/senti
 const SCHEMA_FIELDS = {
   academic_qualification_v1: [
     { key: 'program', label: 'Program / Degree', type: 'text', placeholder: 'B.Tech Computer Science', defaultVal: 'B.Tech Computer Science' },
-    { key: 'institution', label: 'Institution Name', type: 'text', placeholder: 'National Institute of Technology', defaultVal: 'Demo National Institute of Technology' },
+    { key: 'institution', label: 'Institution Name', type: 'text', placeholder: 'National Institute of Technology', defaultVal: 'National Institute of Technology' },
     { key: 'graduation_year', label: 'Graduation Year', type: 'number', placeholder: '2026', defaultVal: '2026' },
     { key: 'cgpa', label: 'CGPA / Score', type: 'number', step: '0.01', placeholder: '8.9', defaultVal: '8.9' },
   ],

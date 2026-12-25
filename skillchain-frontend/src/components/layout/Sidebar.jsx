@@ -11,7 +11,6 @@ import {
   User,
   X,
   Sparkles,
-  PlayCircle,
   LogIn,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
@@ -22,7 +21,6 @@ function getNavForRole(isAuthenticated, role) {
       { path: '/', label: 'Dashboard', icon: Home },
       { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
       { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
-      { path: '/demo', label: 'Demo Walkthrough', icon: PlayCircle },
       { path: '/login', label: 'Sign In', icon: LogIn },
     ]
   }
