@@ -1,0 +1,371 @@
+import { useAuth } from '../context/AuthContext'
+import React, { useEffect, useState } from 'react'
+import { Wallet, FileUp, ShieldCheck, Trash2, Download, Check, X, QrCode, AlertCircle, Clock } from 'lucide-react'
+import {
+  getWalletVCs,
+  listMyDocuments,
+  uploadDocument,
+  deleteDocument,
+  downloadDocumentBlob,
+  getIncomingRequests,
+  approveRequest,
+  denyRequest,
+  getConsentHistory,
+} from '../services/sentinelService'
+
+export default function WalletPage() {
+  const auth = useAuth()
+  const [vcs, setVcs] = useState([])
+  const [docs, setDocs] = useState([])
+  const [requests, setRequests] = useState([])
+  const [history, setHistory] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [activeQR, setActiveQR] = useState(null)
+  const [selectedClaimsMap, setSelectedClaimsMap] = useState({})
+  const [selectedCredMap, setSelectedCredMap] = useState({})
+
+  async function refresh() {
+    setLoading(true)
+    setError('')
+    try {
+      const [vcRes, docRes, reqRes, histRes] = await Promise.all([
+        getWalletVCs(),
+        listMyDocuments(),
+        getIncomingRequests(),
+        getConsentHistory(),
+      ])
+      setVcs(vcRes.data.credentials || [])
+      setDocs(docRes.data.documents || [])
+      setRequests(reqRes.data.requests || [])
+      setHistory(histRes.data.history || [])
+    } catch (e) {
+      setError(e.response?.data?.error?.message || e.response?.data?.detail || 'Unable to load wallet. Confirm backend API is running.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { refresh() }, [])
+
+  const handleUpload = async (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploading(true)
+    setError('')
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      await uploadDocument(fd)
+      await refresh()
+    } catch (err) {
+      setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Upload failed')
+    } finally {
+      setUploading(false)
+      e.target.value = ''
+    }
+  }
+
+  const handleDownload = async (doc) => {
+    try {
+      const res = await downloadDocumentBlob(doc.document_id)
+      const url = window.URL.createObjectURL(res.data)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = doc.original_filename
+      a.click()
+      window.URL.revokeObjectURL(url)
+    } catch (err) {
+      setError('Unable to download encrypted document')
+    }
+  }
+
+  const handleDelete = async (id) => {
+    try {
+      await deleteDocument(id)
+      await refresh()
+    } catch (err) {
+      setError('Unable to delete document')
+    }
+  }
+
+  const handleApprove = async (req) => {
+    const matching = vcs.filter((v) => v.schema_id === req.schema_id && v.status === 'ACTIVE')
+    const credId = selectedCredMap[req.request_id] || matching[0]?.credential_id
+    if (!credId) {
+      setError('No active credential matches this requested schema.')
+      return
+    }
+    const claims = selectedClaimsMap[req.request_id] || req.requested_claims
+    try {
+      const { data } = await approveRequest(req.request_id, {
+        credential_id: credId,
+        approved_claims: claims,
+        presentation_ttl_minutes: 10,
+        one_time_use: true,
+      })
+      setActiveQR(data)
+      await refresh()
+    } catch (err) {
+      setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Approval failed')
+    }
+  }
+
+  const handleDeny = async (id) => {
+    try {
+      await denyRequest(id)
+      await refresh()
+    } catch (err) {
+      setError('Unable to deny request')
+    }
+  }
+
+  const toggleClaim = (reqId, claim, defaults) => {
+    const current = new Set(selectedClaimsMap[reqId] || defaults)
+    if (current.has(claim)) current.delete(claim)
+    else current.add(claim)
+    setSelectedClaimsMap({ ...selectedClaimsMap, [reqId]: Array.from(current) })
+  }
+
+  return (
+    <div className="space-y-8 pb-12">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#0F172A] flex items-center gap-2">
+            <Wallet className="w-6 h-6 text-[#0D9488]" /> Citizen Wallet & Encrypted Vault
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Uploaded files, AI extraction drafts, and issuer-signed credentials are strictly separated.
+          </p>
+          {auth?.user?.did && <p className="text-xs font-mono text-slate-500 mt-1 break-all">Your DID: {auth.user.did}</p>}
+        </div>
+        <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] cursor-pointer">
+          <FileUp className="w-4 h-4" />
+          {uploading ? 'Encrypting & Uploading...' : 'Upload Document'}
+          <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" className="hidden" onChange={handleUpload} disabled={uploading} />
+        </label>
+      </div>
+
+      {error && (
+        <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {activeQR && (
+        <div className="bg-teal-50 border border-teal-200 rounded-xl p-6 flex flex-col sm:flex-row items-start sm:items-center gap-6">
+          <img
+            src={`data:image/png;base64,${activeQR.qr_code_base64}`}
+            alt="Temporary verification QR code"
+            className="w-36 h-36 bg-white p-2 rounded-lg border border-teal-300"
+          />
+          <div className="space-y-2 text-sm">
+            <div className="flex items-center gap-2 font-bold text-teal-900">
+              <QrCode className="w-4 h-4" /> Short-Lived Presentation Created (One-Time Use)
+            </div>
+            <p className="text-teal-800">
+              Disclosed claims ONLY: <span className="font-semibold">{activeQR.disclosed_claim_keys.join(', ')}</span>
+            </p>
+            <p className="text-xs text-teal-700 break-all">
+              Token (share only with the intended verifier): <code className="bg-white px-1.5 py-0.5 rounded">{activeQR.presentation_token}</code>
+            </p>
+            <p className="text-xs text-teal-700 flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5" /> Expires: {new Date(activeQR.expires_at).toLocaleString()}
+            </p>
+            <button onClick={() => setActiveQR(null)} className="text-xs font-semibold text-teal-900 underline">Dismiss</button>
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <p className="text-sm text-slate-600" role="status">Loading wallet...</p>
+      ) : (
+        <>
+          {/* Issuer-Signed Credentials */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-bold text-[#0F172A]">Issuer-Signed Credentials ({vcs.length})</h2>
+            {vcs.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                No issuer-signed credentials yet. Uploaded documents never appear here until signed by an authorized issuer.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {vcs.map((vc) => (
+                  <div key={vc.credential_id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-[#0F172A]">{vc.schema_id}</p>
+                        <p className="text-xs text-slate-500">Issuer: {vc.issuer_name}</p>
+                      </div>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${vc.status === 'ACTIVE' ? 'bg-blue-50 text-blue-800 border-blue-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                        {vc.status === 'ACTIVE' ? 'ISSUER SIGNED' : 'REVOKED'}
+                      </span>
+                    </div>
+                    <dl className="text-xs grid grid-cols-2 gap-1.5 bg-slate-50 p-3 rounded-lg border border-slate-100">
+                      {Object.entries(vc.claims || {}).map(([k, v]) => (
+                        <React.Fragment key={k}>
+                          <dt className="text-slate-500 font-medium">{k}</dt>
+                          <dd className="text-slate-900 font-semibold truncate">{String(v)}</dd>
+                        </React.Fragment>
+                      ))}
+                    </dl>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                      <span>Chain: <strong>{vc.chain_status}</strong></span>
+                      {vc.explorer_url && (
+                        <a href={vc.explorer_url} target="_blank" rel="noreferrer" className="text-[#0D9488] underline font-semibold">
+                          Amoy Explorer
+                        </a>
+                      )}
+                      <span>·</span>
+                      <span>Signing: <strong>{vc.signing_mode}</strong></span>
+                      {vc.pqc_signed && (
+                        <span className="bg-teal-50 text-teal-800 border border-teal-200 px-1.5 py-0.5 rounded font-bold">
+                          PQC: ML-DSA-44
+                        </span>
+                      )}
+                      {vc.is_demo && <span className="bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-bold">DEMO</span>}
+                    </div>
+                    {vc.commitment_hash && (
+                      <p className="text-[10px] text-slate-500 break-all font-mono">
+                        Commitment: {vc.commitment_hash.slice(0, 26)}…
+                        {vc.source_document_sha256 ? ` · Doc SHA-256: ${vc.source_document_sha256.slice(0, 16)}…` : ''}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Uploaded Documents (Unverified Drafts) */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-bold text-[#0F172A]">Encrypted Uploaded Documents ({docs.length})</h2>
+            {docs.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                No documents uploaded. PDF/image uploads are encrypted with Fernet before storage.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {docs.map((doc) => (
+                  <div key={doc.document_id} className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-[#0F172A]">{doc.original_filename}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-slate-100 text-slate-700 border-slate-300">
+                          {doc.verification_badge}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-amber-50 text-amber-800 border-amber-200">
+                          {doc.review_status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        Type: <strong>{doc.classification}</strong> ({Math.round((doc.classification_confidence || 0) * 100)}%) · Encryption: <strong>{doc.encryption_algorithm || 'AES-256-GCM'}</strong> · OCR: {doc.ocr_provider}
+                      </p>
+                      <p className="text-[10px] text-slate-500 font-mono break-all">
+                        SHA-256: {doc.sha256_hash} · Heuristic anomaly score: {doc.anomaly_score ?? 0} (review only) · Forgery ML: {doc.advanced_forgery_detection}
+                      </p>
+                      {doc.anomaly_flags?.length > 0 && (
+                        <p className="text-xs text-amber-700">
+                          Flags (for human review only): {doc.anomaly_flags.map((f) => f.code).join(', ')}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button onClick={() => handleDownload(doc)} className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700" aria-label={`Download ${doc.original_filename}`}>
+                        <Download className="w-4 h-4" />
+                      </button>
+                      <button onClick={() => handleDelete(doc.document_id)} className="p-2 rounded-lg border border-red-200 hover:bg-red-50 text-red-600" aria-label={`Delete ${doc.original_filename}`}>
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Consent Requests */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-bold text-[#0F172A] flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#0D9488]" /> Consent & Verification Requests ({requests.length})
+            </h2>
+            {requests.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                No incoming verification requests.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {requests.map((req) => (
+                  <div key={req.request_id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-[#0F172A]">{req.verifier_org_name}</p>
+                        <p className="text-xs text-slate-600">Purpose: {req.purpose} · Schema: {req.schema_id}</p>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-slate-100 text-slate-700 border-slate-300">
+                        {req.status}
+                      </span>
+                    </div>
+
+                    {req.status === 'PENDING' && (
+                      <div className="space-y-3 pt-2 border-t border-slate-100">
+                        <div className="flex flex-wrap gap-3 text-xs">
+                          {req.requested_claims.map((c) => {
+                            const checked = (selectedClaimsMap[req.request_id] || req.requested_claims).includes(c)
+                            return (
+                              <label key={c} className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-lg cursor-pointer">
+                                <input type="checkbox" checked={checked} onChange={() => toggleClaim(req.request_id, c, req.requested_claims)} />
+                                <span>{c}</span>
+                              </label>
+                            )
+                          })}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white"
+                            value={selectedCredMap[req.request_id] || ''}
+                            onChange={(e) => setSelectedCredMap({ ...selectedCredMap, [req.request_id]: e.target.value })}
+                          >
+                            <option value="">Select matching credential...</option>
+                            {vcs.filter((v) => v.schema_id === req.schema_id && v.status === 'ACTIVE').map((v) => (
+                              <option key={v.credential_id} value={v.credential_id}>
+                                {v.schema_id} ({v.credential_id.slice(0, 8)})
+                              </option>
+                            ))}
+                          </select>
+                          <button onClick={() => handleApprove(req)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0D9488] text-white text-xs font-semibold hover:bg-teal-700">
+                            <Check className="w-3.5 h-3.5" /> Approve Selected & Create QR
+                          </button>
+                          <button onClick={() => handleDeny(req.request_id)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200">
+                            <X className="w-3.5 h-3.5" /> Deny
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Access History */}
+          {history.length > 0 && (
+            <section className="space-y-2">
+              <h2 className="text-lg font-bold text-[#0F172A]">Recent Access History</h2>
+              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
+                {history.slice(0, 10).map((h, i) => (
+                  <div key={i} className="px-4 py-2.5 flex items-center justify-between gap-4">
+                    <span className="font-semibold text-slate-800">{h.action}</span>
+                    <span className="text-slate-500">{new Date(h.timestamp).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
