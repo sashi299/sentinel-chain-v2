@@ -88,6 +88,12 @@ export default function VerifyPage() {
     setQrError('')
     const raw = String(rawValue || '').trim()
     if (!raw) return
+    if (raw.startsWith('SENTINEL1X:')) {
+      const tok = raw.slice('SENTINEL1X:'.length).trim()
+      autoRedeemedTokenRef.current = tok
+      redeemTokenNow(tok)
+      return
+    }
     if (raw.includes('token=')) {
       const m = raw.match(/token=([^&\s]+)/)
       if (m) {
@@ -104,6 +110,12 @@ export default function VerifyPage() {
   const handleSubmit = (e) => {
     e.preventDefault()
     const clean = credentialId.trim()
+    if (clean.startsWith('SENTINEL1X:')) {
+      const tok = clean.slice('SENTINEL1X:'.length).trim()
+      autoRedeemedTokenRef.current = tok
+      redeemTokenNow(tok)
+      return
+    }
     if (clean.includes('token=')) {
       const m = clean.match(/token=([^&\s]+)/)
       if (m) {
@@ -135,7 +147,7 @@ export default function VerifyPage() {
             <input
               type="text"
               required
-              placeholder="Paste Credential UUID or scanned QR link..."
+              placeholder="Paste Credential UUID or SENTINEL1X:... token..."
               className="w-full rounded-lg border border-slate-300 pl-10 pr-3.5 py-2.5 text-sm font-mono focus:border-[#0D9488]"
               value={credentialId}
               onChange={(e) => setCredentialId(e.target.value)}

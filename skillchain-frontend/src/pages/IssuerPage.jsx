@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react'
-import { Building2, AlertCircle, CheckCircle2, Ban, Copy, Check } from 'lucide-react'
-import { listSchemas, listIssuedVCs, issueVC, revokeVC } from '../services/sentinelService'
+import React, { useCallback, useEffect, useState } from 'react'
+import { Building2, AlertCircle, CheckCircle2, Ban, Copy, Check, Camera, ShieldCheck, ShieldAlert, X, Loader2 } from 'lucide-react'
+import { listSchemas, listIssuedVCs, issueVC, revokeVC, redeemPublicPresentation } from '../services/sentinelService'
+import QrCameraModal from '../components/ui/QrCameraModal'
 
 const SCHEMA_FIELDS = {
   academic_qualification_v1: [
@@ -36,6 +37,37 @@ export default function IssuerPage() {
   const [message, setMessage] = useState('')
   const [copiedId, setCopiedId] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [scanModal, setScanModal] = useState(null)
+
+  const handleIssuerQrScan = useCallback(async (rawValue) => {
+    setCameraOpen(false)
+    const raw = String(rawValue || '').trim()
+    let tok = ''
+    if (raw.startsWith('SENTINEL1X:')) {
+      tok = raw.slice('SENTINEL1X:'.length).trim()
+    } else if (raw.includes('token=')) {
+      const m = raw.match(/token=([^&\s]+)/)
+      tok = m ? decodeURIComponent(m[1]) : raw
+    } else {
+      tok = raw
+    }
+    if (!tok) return
+    setScanModal({ loading: true, data: null, error: '' })
+    try {
+      const { data } = await redeemPublicPresentation(tok)
+      setScanModal({ loading: false, data, error: '' })
+    } catch (err) {
+      setScanModal({
+        loading: false,
+        data: null,
+        error:
+          err.response?.data?.error?.message ||
+          err.response?.data?.detail ||
+          'Invalid or already scanned 1× QR code.',
+      })
+    }
+  }, [])
 
   async function load() {
     setError('')
@@ -116,14 +148,108 @@ export default function IssuerPage() {
 
   return (
     <div className="space-y-8 pb-12 pt-2">
-      <div>
-        <h1 className="text-2xl font-extrabold text-[#0F172A] flex items-center gap-2">
-          <Building2 className="w-6 h-6 text-[#1E3A5F]" /> Issuer Console
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Only active, admin-authorized issuer organizations can sign and revoke credentials.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#0F172A] flex items-center gap-2">
+            <Building2 className="w-6 h-6 text-[#1E3A5F]" /> Issuer Console
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Only active, admin-authorized issuer organizations can sign and revoke credentials.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCameraOpen(true)}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0D9488] text-white text-sm font-bold hover:bg-teal-700 transition-colors shadow-sm"
+        >
+          <Camera className="w-4 h-4" /> Scan Citizen 1× QR
+        </button>
       </div>
+      <QrCameraModal open={cameraOpen} onClose={() => setCameraOpen(false)} onScan={handleIssuerQrScan} />
+
+      {scanModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2 font-extrabold text-[#0F172A] text-sm">
+                {scanModal.error ? (
+                  <ShieldAlert className="w-5 h-5 text-red-600" />
+                ) : (
+                  <ShieldCheck className="w-5 h-5 text-[#0D9488]" />
+                )}
+                <span>1× QR Verification Details</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScanModal(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200"
+                aria-label="Close popup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {scanModal.loading && (
+                <div className="py-8 flex flex-col items-center gap-2 text-sm text-slate-600">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#0D9488]" />
+                  <span>Verifying &amp; consuming 1× QR token…</span>
+                </div>
+              )}
+
+              {!scanModal.loading && scanModal.error && (
+                <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm font-semibold">
+                  {scanModal.error}
+                </div>
+              )}
+
+              {!scanModal.loading && scanModal.data && (
+                <div className="space-y-4 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                      {scanModal.data.issuer_name}
+                    </span>
+                    <span className={`px-3 py-1 rounded-lg border text-xs font-extrabold ${
+                      scanModal.data.verification?.outcome === 'VALID'
+                        ? 'bg-teal-50 text-teal-800 border-teal-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}>
+                      {scanModal.data.verification?.outcome}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600">{scanModal.data.verification?.reason}</p>
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+                    <p className="text-xs font-bold text-slate-700 mb-2">Disclosed Citizen Details (1× Approved):</p>
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {Object.entries(scanModal.data.disclosed_claims || {}).map(([k, v]) => (
+                        <React.Fragment key={k}>
+                          <dt className="text-slate-500 font-semibold capitalize">{k.replace(/_/g, ' ')}</dt>
+                          <dd className="text-slate-900 font-bold break-all">{String(v)}</dd>
+                        </React.Fragment>
+                      ))}
+                    </dl>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-[11px] font-mono text-slate-600 break-all space-y-1">
+                    <div>Token SHA-256: <strong className="text-slate-900">{scanModal.data.token_sha256_hash}</strong></div>
+                    <div>Claims SHA-256: <strong className="text-slate-900">{scanModal.data.transfer_payload_sha256}</strong></div>
+                    <div>Status: <strong className="text-teal-700">Consumed (0 uses remaining · replay blocked)</strong></div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setScanModal(null)}
+                  className="px-6 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-bold hover:bg-[#1E3A5F] transition-colors"
+                >
+                  OK
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">

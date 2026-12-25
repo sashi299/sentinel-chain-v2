@@ -17,6 +17,9 @@ const SCHEMA_CLAIM_OPTIONS = {
 
 function extractToken(raw) {
   const clean = String(raw || '').trim()
+  if (clean.startsWith('SENTINEL1X:')) {
+    return clean.slice('SENTINEL1X:'.length).trim()
+  }
   if (clean.includes('token=')) {
     try {
       const u = new URL(clean)

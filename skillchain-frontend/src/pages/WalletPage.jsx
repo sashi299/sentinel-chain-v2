@@ -272,8 +272,8 @@ export default function WalletPage() {
               Shared fields ONLY: <span className="font-semibold">{(activeQR.disclosed_claim_keys || []).join(', ')}</span>
             </p>
             {activeQR.qr_payload && !qrStatus?.used && (
-              <p className="text-xs text-teal-700 break-all">
-                Scan Link: <code className="bg-white px-1.5 py-0.5 rounded border border-teal-200">{activeQR.qr_payload}</code>
+              <p className="text-xs text-teal-700">
+                <strong>In-App Only QR:</strong> Normal phone camera apps cannot open this code. Scan it only using <strong>Sentinel Chain&apos;s Camera Scanner</strong> inside Issuer / Verifier / Verify Proof.
               </p>
             )}
             <p className={`text-xs flex items-center gap-1 ${qrStatus?.used ? 'text-red-700' : 'text-teal-700'}`}>
@@ -286,7 +286,7 @@ export default function WalletPage() {
                   onClick={handleCopyLink}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D9488] text-white text-xs font-semibold hover:bg-teal-700"
                 >
-                  <Copy className="w-3.5 h-3.5" /> {copied ? 'Copied!' : 'Copy Share Link'}
+                  <Copy className="w-3.5 h-3.5" /> {copied ? 'Copied!' : 'Copy Secure Token'}
                 </button>
               )}
               {!qrStatus?.used && (

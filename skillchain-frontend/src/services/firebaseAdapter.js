@@ -816,8 +816,7 @@ export async function firebaseAxiosAdapter(config) {
         decided_at: nowIso(),
       })
 
-      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://sentinel-chain-v2.vercel.app'
-      const qrPayload = `${origin}/verify?token=${rawToken}`
+      const qrPayload = `SENTINEL1X:${rawToken}`
       const qrB64 = await generateQrPngBase64(qrPayload)
       await writeAudit(fbUser.uid, 'CONSENT_APPROVED', { request_id: reqId, approved_claims: Object.keys(disclosed) }, vc.credential_id, reqData.verifier_org_id)
 
@@ -893,8 +892,7 @@ export async function firebaseAxiosAdapter(config) {
       }
       await setDoc(doc(fbDb, 'sc2_presentation_tokens', tokenHash), pres)
 
-      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://sentinel-chain-v2.vercel.app'
-      const qrPayload = `${origin}/verify?token=${rawToken}`
+      const qrPayload = `SENTINEL1X:${rawToken}`
       const qrB64 = await generateQrPngBase64(qrPayload)
       await writeAudit(fbUser.uid, 'SELF_SHARE_QR_CREATED', { approved_claims: Object.keys(disclosed), expires_at: expiresAt }, vc.credential_id, 'public_self_share')
 
@@ -951,8 +949,7 @@ export async function firebaseAxiosAdapter(config) {
       }
       await setDoc(doc(fbDb, 'sc2_presentation_tokens', tokenHash), pres)
 
-      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://sentinel-chain-v2.vercel.app'
-      const qrPayload = `${origin}/verify?token=${rawToken}`
+      const qrPayload = `SENTINEL1X:${rawToken}`
       const qrB64 = await generateQrPngBase64(qrPayload)
       await writeAudit(fbUser.uid, 'DOCUMENT_SHARE_QR_CREATED', { document_id: docId, sha256_hash: d.sha256_hash, expires_at: expiresAt })
 
