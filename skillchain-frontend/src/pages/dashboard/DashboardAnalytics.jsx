@@ -84,10 +84,10 @@ const monthlyInsights = {
 }
 
 const gradeData = [
-  { name: 'A', value: 142, color: '#4F6C8A', pct: '57.5%', explainer: 'Certificates with grade A indicate learners scoring 85%+ in practical and theory assessments per NCVET NSQF guidelines' },
-  { name: 'B', value: 78, color: '#A0522D', pct: '31.6%', explainer: 'Certificates with grade B indicate learners scoring 70-84% across practical and theory modules per NCVET NSQF standards' },
-  { name: 'C', value: 21, color: '#E07A25', pct: '8.5%', explainer: 'Certificates with grade C indicate learners scoring 55-69%, meeting the minimum competency threshold for NSQF certification' },
-  { name: 'D', value: 6, color: '#DC2626', pct: '2.4%', explainer: 'Certificates with grade D indicate learners scoring 40-54%, requiring remedial assessments per institutional policy' }
+  { name: 'A', value: 142, color: '#0D9488', pct: '57.5%', explainer: 'Synthetic sample: credentials with grade A represent learners scoring 85%+ across assessments.' },
+  { name: 'B', value: 78, color: '#0F172A', pct: '31.6%', explainer: 'Synthetic sample: credentials with grade B represent learners scoring 70–84% across modules.' },
+  { name: 'C', value: 21, color: '#D97706', pct: '8.5%', explainer: 'Synthetic sample: credentials with grade C represent learners scoring 55–69%.' },
+  { name: 'D', value: 6, color: '#DC2626', pct: '2.4%', explainer: 'Synthetic sample: credentials with grade D represent learners scoring 40–54%.' }
 ]
 
 const topCoursesData = [
@@ -111,8 +111,8 @@ const trustSections = [
   },
   {
     icon: Brain,
-    title: 'AI Fraud Layer',
-    desc: 'Every uploaded certificate image is scored across 4 independent signals before being trusted'
+    title: 'Heuristic Risk Check',
+    desc: 'Prototype rule-based PDF checks provide advisory signals only — authenticity comes from cryptographic signatures.'
   }
 ]
 
@@ -172,21 +172,26 @@ export default function DashboardAnalytics() {
   return (
     <div className="flex-1 flex flex-col pt-4 relative">
       {/* Banner */}
-      <div className="bg-gradient-to-r from-[#FFF4EA] to-[#FDFBFA] border border-[#EAE3DC] rounded-2xl p-5 mb-8 flex items-center space-x-4 shadow-sm">
-        <div className="w-10 h-10 bg-[#994914] rounded-xl flex items-center justify-center shrink-0">
+      <div className="bg-gradient-to-r from-teal-50 to-white border border-teal-200 rounded-2xl p-5 mb-6 flex items-center space-x-4 shadow-sm">
+        <div className="w-10 h-10 bg-[#0D9488] rounded-xl flex items-center justify-center shrink-0">
           <BarChart3 className="w-5 h-5 text-white" strokeWidth={2} />
         </div>
-        <p className="text-sm font-semibold text-[#1A1816]">
-          Live Analytics Preview — showing sample data from SkillChain's pilot deployment
-        </p>
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-[#0F172A]">
+            Analytics Preview — Sentinel Chain (Synthetic Sample Data)
+          </p>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Legacy visualization preserved with illustrative figures; live credentials are managed in Issuer, Wallet, and Admin Health.
+          </p>
+        </div>
       </div>
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-8">
         {statCards.map((card, idx) => (
           <div
             key={idx}
-            className="bg-white border border-[#EAE3DC] rounded-2xl p-5 shadow-sm relative"
+            className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm relative min-w-0"
             onMouseEnter={() => setHoveredCard(idx)}
             onMouseLeave={() => setHoveredCard(null)}
           >
@@ -300,12 +305,12 @@ export default function DashboardAnalytics() {
           ))}
         </div>
 
-        <div className="text-center mb-8">
+        <div className="text-center mt-6 mb-4">
           <Link
-            to="/certificates/issue"
-            className="inline-flex items-center gap-1.5 text-sm font-bold text-[#8B4513] hover:text-[#6B3410] transition-colors"
+            to="/issuer"
+            className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0D9488] hover:text-[#0F766E] transition-colors"
           >
-            See how certificates are issued <span className="text-lg leading-none">→</span>
+            Open Issuer Portal <span className="text-lg leading-none">→</span>
           </Link>
         </div>
       </div>

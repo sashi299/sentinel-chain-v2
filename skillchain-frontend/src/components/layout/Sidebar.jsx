@@ -28,8 +28,11 @@ const MAIN_NAV = [
 ]
 
 const ADVANCED_NAV = [
+  { path: '/assistant', label: 'AI Checklist Assistant', icon: Bot },
   { path: '/fraud', label: 'AI PDF Risk Check', icon: AlertTriangle },
   { path: '/admin', label: 'Admin Health & Audit', icon: Settings2 },
+  { path: '/dashboard', label: 'Analytics Preview', icon: BarChart3 },
+  { path: '/roadmap', label: 'Scope & Roadmap', icon: Layers },
 ]
 
 export default function Sidebar({ isOpen = false, onClose = () => {} }) {
