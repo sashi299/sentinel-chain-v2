@@ -1,6 +1,7 @@
 import React from 'react'
-import { Routes, Route, useLocation } from 'react-router-dom'
+import { Routes, Route, useLocation, Navigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
+import { useAuth } from './context/AuthContext'
 import LandingPage from './pages/LandingPage'
 import VerifyPage from './pages/VerifyPage'
 import LoginPage from './pages/LoginPage'
@@ -63,9 +64,55 @@ const Footer = () => (
   </footer>
 )
 
+function RoleHomeRedirect() {
+  const auth = useAuth()
+  if (auth?.canonicalRole === 'citizen') return <Navigate to="/wallet" replace />
+  if (auth?.canonicalRole === 'issuer') return <Navigate to="/issuer" replace />
+  if (auth?.canonicalRole === 'verifier') return <Navigate to="/verifier" replace />
+  if (auth?.canonicalRole === 'platform_admin') return <Navigate to="/admin" replace />
+  return <LandingPage />
+}
+
 export default function App() {
   const [sidebarOpen, setSidebarOpen] = React.useState(false)
   const location = useLocation()
+  const auth = useAuth()
+
+  if (auth?.loading) {
+    return (
+      <div className="min-h-screen bg-[#0F172A] flex items-center justify-center text-slate-200 text-sm font-medium">
+        Loading Sentinel Chain…
+      </div>
+    )
+  }
+
+  const isQrScanLink = location.pathname === '/verify' && new URLSearchParams(location.search).has('token')
+  const isAuthPage = location.pathname === '/login' || location.pathname === '/register'
+
+  // Require login before opening the web app (allow /login, /register, and direct 1x QR scan links)
+  if (!auth?.isAuthenticated && !isQrScanLink) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-[#0F172A] via-[#132238] to-[#0F293A] font-sans flex flex-col justify-center px-4 py-10">
+        <Routes location={location} key={location.pathname}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+        {!isAuthPage && null}
+      </div>
+    )
+  }
+
+  if (!auth?.isAuthenticated && isQrScanLink) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] font-sans flex flex-col text-[#0F172A]">
+        <main className="flex-1 px-5 py-10 w-full max-w-4xl mx-auto">
+          <VerifyPage />
+        </main>
+        <Footer />
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] font-sans flex flex-col text-[#0F172A]">
@@ -79,11 +126,11 @@ export default function App() {
           <main id="main" className="flex-1 px-5 lg:px-8 pt-[88px] pb-10 w-full max-w-6xl mx-auto">
             <AnimatePresence mode="wait">
               <Routes location={location} key={location.pathname}>
-                <Route path="/" element={<AnimatedPage><LandingPage /></AnimatedPage>} />
+                <Route path="/" element={<AnimatedPage><RoleHomeRedirect /></AnimatedPage>} />
                 <Route path="/demo" element={<AnimatedPage><GuidedDemoPage /></AnimatedPage>} />
                 <Route path="/verify" element={<AnimatedPage><VerifyPage /></AnimatedPage>} />
-                <Route path="/login" element={<AnimatedPage><LoginPage /></AnimatedPage>} />
-                <Route path="/register" element={<AnimatedPage><RegisterPage /></AnimatedPage>} />
+                <Route path="/login" element={<Navigate to="/" replace />} />
+                <Route path="/register" element={<Navigate to="/" replace />} />
                 <Route path="/wallet" element={<AnimatedPage><ProtectedRoute role="citizen"><WalletPage /></ProtectedRoute></AnimatedPage>} />
                 <Route path="/issuer" element={<AnimatedPage><ProtectedRoute role="issuer"><IssuerPage /></ProtectedRoute></AnimatedPage>} />
                 <Route path="/verifier" element={<AnimatedPage><ProtectedRoute role="verifier"><VerifierPage /></ProtectedRoute></AnimatedPage>} />
