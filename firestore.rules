@@ -861,11 +861,14 @@ service cloud.firestore {
     }
 
     match /sc2_presentation_tokens/{tokenHash} {
-      allow get: if isAuthenticated() && (
-        resource.data.holder_user_id == request.auth.uid
-        || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.verifier_org_id == sc2UserDoc().org_id)
-        || sc2IsAdmin()
-      );
+      allow get: if (resource != null && resource.data.verifier_org_id == 'public_self_share')
+        || (
+          isAuthenticated() && (
+            resource.data.holder_user_id == request.auth.uid
+            || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.verifier_org_id == sc2UserDoc().org_id)
+            || sc2IsAdmin()
+          )
+        );
       allow list: if sc2IsAdmin();
       allow create: if isAuthenticated()
         && isValidSc2PresentationToken(request.resource.data, tokenHash)
@@ -873,6 +876,14 @@ service cloud.firestore {
         && request.resource.data.token_hash == tokenHash
         && request.resource.data.use_count == 0
         && request.resource.data.max_uses in [1, 5]
+        && (
+          request.resource.data.verifier_org_id != 'public_self_share'
+          || (
+            request.resource.data.max_uses == 1
+            && tokenHash.matches("^[a-fA-F0-9]{64}$")
+            && !('request_id' in request.resource.data)
+          )
+        )
         && (!('revoked' in request.resource.data) || request.resource.data.revoked == false)
         && (
           !('request_id' in request.resource.data)
@@ -890,13 +901,23 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/sc2_credentials/$(request.resource.data.credential_id)).data.holder_user_id == request.auth.uid
           )
         );
-      allow update: if sc2IsActiveVerifier()
-        && isValidSc2PresentationToken(request.resource.data, tokenHash)
-        && resource.data.verifier_org_id == sc2UserDoc().org_id
+      allow update: if isValidSc2PresentationToken(request.resource.data, tokenHash)
         && (!('revoked' in resource.data) || resource.data.revoked == false)
-        && resource.data.use_count < resource.data.max_uses
-        && request.resource.data.use_count == resource.data.use_count + 1
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['use_count', 'last_used_at']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['use_count', 'last_used_at'])
+        && (
+          (
+            sc2IsActiveVerifier()
+            && resource.data.verifier_org_id == sc2UserDoc().org_id
+            && resource.data.use_count < resource.data.max_uses
+            && request.resource.data.use_count == resource.data.use_count + 1
+          )
+          || (
+            resource.data.verifier_org_id == 'public_self_share'
+            && resource.data.max_uses == 1
+            && resource.data.use_count == 0
+            && request.resource.data.use_count == 1
+          )
+        );
       allow delete: if false;
     }
 

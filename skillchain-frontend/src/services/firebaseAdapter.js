@@ -119,6 +119,66 @@ function randomToken(bytesLen = 32) {
   return btoa(String.fromCharCode(...arr)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+function bytesToBase64(bytes) {
+  let bin = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(bin)
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+const GCM_MAGIC = new Uint8Array([83, 67, 71, 67, 77, 49]) // "SCGCM1"
+const MAX_CLOUD_ENC_BYTES = 500 * 1024
+
+async function getUserVaultKey(uid) {
+  const storageKey = `sc2_vault_key_${uid}`
+  let rawB64 = localStorage.getItem(storageKey)
+  if (!rawB64) {
+    const raw = crypto.getRandomValues(new Uint8Array(32))
+    rawB64 = bytesToBase64(raw)
+    localStorage.setItem(storageKey, rawB64)
+  }
+  const keyBytes = base64ToBytes(rawB64)
+  return crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+}
+
+async function encryptFileAesGcm(uid, arrayBuf) {
+  const key = await getUserVaultKey(uid)
+  const nonce = crypto.getRandomValues(new Uint8Array(12))
+  const ctBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: nonce, additionalData: GCM_MAGIC, tagLength: 128 },
+    key,
+    arrayBuf
+  )
+  const ct = new Uint8Array(ctBuf)
+  const combined = new Uint8Array(GCM_MAGIC.length + nonce.length + ct.length)
+  combined.set(GCM_MAGIC, 0)
+  combined.set(nonce, GCM_MAGIC.length)
+  combined.set(ct, GCM_MAGIC.length + nonce.length)
+  return bytesToBase64(combined)
+}
+
+async function decryptFileAesGcm(uid, cipherB64) {
+  const blob = base64ToBytes(cipherB64)
+  if (blob.length < GCM_MAGIC.length + 12 + 16) throw new Error('Encrypted payload is corrupted.')
+  const nonce = blob.slice(GCM_MAGIC.length, GCM_MAGIC.length + 12)
+  const ct = blob.slice(GCM_MAGIC.length + 12)
+  const key = await getUserVaultKey(uid)
+  return crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: nonce, additionalData: GCM_MAGIC, tagLength: 128 },
+    key,
+    ct
+  )
+}
+
 function makeAxiosError(config, status, message) {
   const err = new Error(message)
   err.isAxiosError = true
@@ -394,28 +454,36 @@ export async function firebaseAxiosAdapter(config) {
       return makeAxiosResponse(config, 200, { schemas })
     }
 
-    // ---- DOCUMENTS (Client-side WebCrypto SHA-256 + AES-256-GCM metadata vault) ----
+    // ---- DOCUMENTS (Real Browser WebCrypto AES-256-GCM Encrypted Vault) ----
     if (method === 'POST' && path === '/api/documents/upload') {
       const { fbUser } = await requireProfile(config, ['citizen', 'issuer', 'verifier', 'platform_admin'])
       const file = body instanceof FormData ? body.get('file') : null
-      if (!file) throw makeAxiosError(config, 400, 'Please attach a PDF file.')
+      if (!file) throw makeAxiosError(config, 400, 'Please attach a PDF or image file.')
       if (file.size > 5 * 1024 * 1024) throw makeAxiosError(config, 413, 'File exceeds 5 MB limit.')
       const rawBuf = await file.arrayBuffer()
       const sha256Hash = await sha256Hex(rawBuf)
       const docId = uuid()
+      let ciphertextB64 = null
+      let encMode = 'SHA-256 proof only (file > 500 KB cloud limit)'
+      if (file.size <= MAX_CLOUD_ENC_BYTES) {
+        ciphertextB64 = await encryptFileAesGcm(fbUser.uid, rawBuf)
+        encMode = 'AES-256-GCM (Browser Vault · SCGCM1)'
+      }
       const docRecord = {
         document_id: docId,
         owner_user_id: fbUser.uid,
         title: String(body.get('title') || file.name).trim(),
         document_type: String(body.get('document_type') || 'degree').trim(),
         filename: file.name,
+        original_filename: file.name,
         content_type: file.type || 'application/pdf',
+        mime_type: file.type || 'application/pdf',
         size_bytes: file.size,
         sha256_hash: sha256Hash,
-        encryption_mode: 'AES-256-GCM (Browser WebCrypto · Metadata Cloud Vault)',
+        encryption_mode: encMode,
         verification_status: 'UNVERIFIED_UPLOAD',
-        ciphertext_b64: null,
-        extracted_fields: { filename: file.name, size_bytes: file.size },
+        ciphertext_b64: ciphertextB64,
+        extracted_fields: { filename: file.name, size_bytes: file.size, downloadable: Boolean(ciphertextB64) },
         reviewed_fields: null,
         is_deleted: false,
         created_at: nowIso(),
@@ -429,7 +497,23 @@ export async function firebaseAxiosAdapter(config) {
       const { fbUser } = await requireProfile(config)
       const q = query(collection(fbDb, 'sc2_documents'), where('owner_user_id', '==', fbUser.uid))
       const snap = await getDocs(q)
-      const docs = snap.docs.map((d) => d.data()).filter((d) => !d.is_deleted).sort((a, b) => b.created_at.localeCompare(a.created_at))
+      const docs = snap.docs
+        .map((d) => {
+          const x = d.data()
+          return {
+            ...x,
+            original_filename: x.original_filename || x.filename || x.title || 'document.pdf',
+            verification_badge: x.verification_status || 'UNVERIFIED_UPLOAD',
+            review_status: x.ciphertext_b64 ? 'ENCRYPTED · READY' : 'HASH ONLY (>500KB)',
+            classification: x.document_type || 'document',
+            classification_confidence: 1,
+            encryption_algorithm: x.ciphertext_b64 ? 'AES-256-GCM' : 'SHA-256 only',
+            ocr_provider: 'Not run (privacy-first)',
+            download_available: Boolean(x.ciphertext_b64),
+          }
+        })
+        .filter((d) => !d.is_deleted)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
       return makeAxiosResponse(config, 200, { documents: docs })
     }
 
@@ -453,7 +537,24 @@ export async function firebaseAxiosAdapter(config) {
 
     const docDlMatch = path.match(/^\/api\/documents\/([^/]+)\/download$/)
     if (method === 'GET' && docDlMatch) {
-      throw makeAxiosError(config, 404, 'Binary PDF downloads require the local FastAPI encrypted file vault (cloud mode stores SHA-256 hash & metadata only — zero PII on cloud DB).')
+      const { fbUser } = await requireProfile(config)
+      const snap = await getDoc(doc(fbDb, 'sc2_documents', docDlMatch[1]))
+      if (!snap.exists()) throw makeAxiosError(config, 404, 'Document not found.')
+      const rec = snap.data()
+      if (!rec.ciphertext_b64) {
+        throw makeAxiosError(config, 404, 'This file was uploaded as SHA-256 metadata only (over 500 KB or older upload). Re-upload a file under 500 KB to enable encrypted download.')
+      }
+      try {
+        const plainBuf = await decryptFileAesGcm(fbUser.uid, rec.ciphertext_b64)
+        const digest = await sha256Hex(plainBuf)
+        if (digest !== rec.sha256_hash) {
+          throw new Error('SHA-256 integrity mismatch after decryption.')
+        }
+        const blob = new Blob([plainBuf], { type: rec.mime_type || rec.content_type || 'application/pdf' })
+        return makeAxiosResponse(config, 200, blob)
+      } catch (e) {
+        throw makeAxiosError(config, 400, 'Could not decrypt this file in this browser. Files encrypted with AES-256-GCM require the same browser vault key.')
+      }
     }
 
     // ---- CREDENTIALS ----
@@ -699,6 +800,110 @@ export async function firebaseAxiosAdapter(config) {
       const rRef = doc(fbDb, 'sc2_verification_requests', cancelMatch[1])
       await updateDoc(rRef, { status: 'CANCELLED', decided_at: nowIso() })
       return makeAxiosResponse(config, 200, { request: (await getDoc(rRef)).data() })
+    }
+
+    // ---- DIRECT CITIZEN SELF-SHARE (1x Scannable QR — NO Verifier Request Needed!) ----
+    if (method === 'POST' && path === '/api/consent/self-share') {
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const credId = String(body.credential_id || '').trim()
+      const vcSnap = await getDoc(doc(fbDb, 'sc2_credentials', credId))
+      if (!vcSnap.exists() || vcSnap.data().holder_user_id !== fbUser.uid) {
+        throw makeAxiosError(config, 404, 'Credential not found in your wallet.')
+      }
+      const vc = vcSnap.data()
+      if (vc.status !== 'ACTIVE') {
+        throw makeAxiosError(config, 400, 'Cannot share a revoked credential.')
+      }
+      const approved = [...new Set(body.approved_claims || Object.keys(vc.claims || {}))]
+      const disclosed = {}
+      for (const k of approved.sort()) {
+        if (Object.prototype.hasOwnProperty.call(vc.claims || {}, k)) {
+          disclosed[k] = vc.claims[k]
+        }
+      }
+      if (Object.keys(disclosed).length === 0) throw makeAxiosError(config, 400, 'Select at least 1 field to share.')
+
+      const rawToken = randomToken(32)
+      const tokenHash = await sha256Hex(rawToken)
+      const ttlMin = Math.min(60, Math.max(1, Number(body.presentation_ttl_minutes || 10)))
+      const expiresAt = new Date(Date.now() + ttlMin * 60000).toISOString()
+      const presId = uuid()
+      const pres = {
+        presentation_id: presId,
+        token_hash: tokenHash,
+        holder_user_id: fbUser.uid,
+        verifier_org_id: 'public_self_share',
+        credential_id: vc.credential_id,
+        disclosed_claims: disclosed,
+        disclosure_mode: 'self_shared_1x_qr',
+        max_uses: 1,
+        use_count: 0,
+        revoked: false,
+        expires_at: expiresAt,
+        last_used_at: null,
+        created_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_presentation_tokens', tokenHash), pres)
+
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://sentinel-chain-v2.vercel.app'
+      const qrPayload = `${origin}/verify?token=${rawToken}`
+      const qrB64 = await generateQrPngBase64(qrPayload)
+      await writeAudit(fbUser.uid, 'SELF_SHARE_QR_CREATED', { approved_claims: Object.keys(disclosed), expires_at: expiresAt }, vc.credential_id, 'public_self_share')
+
+      return makeAxiosResponse(config, 200, {
+        presentation_id: presId,
+        presentation_token: rawToken,
+        qr_payload: qrPayload,
+        qr_code_base64: qrB64,
+        disclosed_claim_keys: Object.keys(disclosed),
+        disclosure_mode: pres.disclosure_mode,
+        expires_at: expiresAt,
+      })
+    }
+
+    // ---- PUBLIC 1x QR REDEEM (Anyone scanning /verify?token=... — atomic single-use!) ----
+    if (method === 'POST' && path === '/api/consent/presentations/redeem-public') {
+      const rawToken = String(body.presentation_token || '').trim()
+      if (rawToken.length < 16) throw makeAxiosError(config, 400, 'Invalid QR presentation token.')
+      const tokenHash = await sha256Hex(rawToken)
+      const pRef = doc(fbDb, 'sc2_presentation_tokens', tokenHash)
+
+      let pres
+      await runTransaction(fbDb, async (tx) => {
+        const pSnap = await tx.get(pRef)
+        if (!pSnap.exists()) throw makeAxiosError(config, 404, 'QR link is invalid or unknown.')
+        pres = pSnap.data()
+        if (pres.verifier_org_id !== 'public_self_share') {
+          throw makeAxiosError(config, 403, 'This QR is locked to a specific verifier organization. Open it in the Verifier Console.')
+        }
+        if (pres.revoked) throw makeAxiosError(config, 410, 'This QR link has been revoked.')
+        if (new Date(pres.expires_at).getTime() <= Date.now()) {
+          throw makeAxiosError(config, 410, 'This QR link has expired.')
+        }
+        if (pres.use_count >= pres.max_uses) {
+          throw makeAxiosError(config, 409, 'This 1× QR code has already been scanned (replay blocked).')
+        }
+        tx.update(pRef, { use_count: pres.use_count + 1, last_used_at: nowIso() })
+      })
+
+      const vcSnap = await getDoc(doc(fbDb, 'sc2_credentials', pres.credential_id))
+      if (!vcSnap.exists()) throw makeAxiosError(config, 404, 'Referenced credential unavailable.')
+      const vc = vcSnap.data()
+      const verification = await computeVerifyOutcome(vc)
+
+      return makeAxiosResponse(config, 200, {
+        credential_id: vc.credential_id,
+        verification,
+        disclosed_claims: pres.disclosed_claims,
+        disclosure_mode: pres.disclosure_mode,
+        commitment_hash: vc.commitment_hash,
+        source_document_sha256: vc.source_document_sha256 || null,
+        chain_status: vc.chain_status || 'NOT_ANCHORED',
+        schema_id: vc.schema_id,
+        issuer_name: vc.issuer_name,
+        valid_until: vc.valid_until,
+        uses_remaining: 0,
+      })
     }
 
     if (method === 'POST' && path === '/api/consent/presentations/redeem') {

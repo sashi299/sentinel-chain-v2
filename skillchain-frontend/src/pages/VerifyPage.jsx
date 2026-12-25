@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ShieldCheck, ShieldAlert, Search, ExternalLink, CheckCircle2, XCircle, Loader2, Info, ArrowRight } from 'lucide-react'
-import { verifyVC } from '../services/sentinelService'
+import { ShieldCheck, ShieldAlert, Search, ExternalLink, CheckCircle2, XCircle, Loader2, Info, ArrowRight, QrCode } from 'lucide-react'
+import { verifyVC, redeemPublicPresentation } from '../services/sentinelService'
 
 function outcomeBadgeClass(outcome) {
   if (outcome === 'VALID') return 'bg-teal-50 text-teal-800 border-teal-200'
@@ -12,6 +12,9 @@ function outcomeBadgeClass(outcome) {
 export default function VerifyPage() {
   const [credentialId, setCredentialId] = useState('')
   const [qrToken, setQrToken] = useState('')
+  const [qrResult, setQrResult] = useState(null)
+  const [qrLoading, setQrLoading] = useState(false)
+  const [qrError, setQrError] = useState('')
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
@@ -48,6 +51,25 @@ export default function VerifyPage() {
       runVerify(idParam)
     }
   }, [])
+
+  const handleRevealPublicQR = async () => {
+    if (!qrToken) return
+    setQrLoading(true)
+    setQrError('')
+    setQrResult(null)
+    try {
+      const { data } = await redeemPublicPresentation(qrToken)
+      setQrResult(data)
+    } catch (err) {
+      setQrError(
+        err.response?.data?.error?.message ||
+          err.response?.data?.detail ||
+          'Could not redeem this 1× QR token.'
+      )
+    } finally {
+      setQrLoading(false)
+    }
+  }
 
   const handleSubmit = (e) => {
     e.preventDefault()
@@ -97,20 +119,70 @@ export default function VerifyPage() {
       </div>
 
       {qrToken && (
-        <div className="bg-teal-50 border border-teal-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <p className="text-sm font-bold text-teal-900">1× QR Presentation Token Detected</p>
-            <p className="text-xs text-teal-800">
-              For privacy and replay protection, presentation tokens must be redeemed by the authorized verifier organization in the Verifier Console.
-            </p>
-            <p className="text-[11px] font-mono text-teal-700 truncate">{qrToken}</p>
+        <div className="bg-teal-50 border border-teal-200 rounded-2xl p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <p className="text-sm font-bold text-teal-900 flex items-center gap-2">
+                <QrCode className="w-4 h-4" /> 1× QR Presentation Detected
+              </p>
+              <p className="text-xs text-teal-800">
+                Click <strong>Reveal Shared Proof</strong> to verify and consume this one-time link (second scan is blocked with 409).
+              </p>
+              <p className="text-[11px] font-mono text-teal-700 truncate">{qrToken}</p>
+            </div>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={qrLoading}
+                onClick={handleRevealPublicQR}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700 disabled:opacity-60 transition-colors"
+              >
+                {qrLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                {qrLoading ? 'Verifying...' : 'Reveal Shared Proof (1×)'}
+              </button>
+              <Link
+                to={`/verifier?token=${encodeURIComponent(qrToken)}`}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-white border border-teal-300 text-teal-900 text-xs font-semibold hover:bg-teal-100 transition-colors"
+              >
+                Org Verifier Console <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
           </div>
-          <Link
-            to={`/verifier?token=${encodeURIComponent(qrToken)}`}
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0D9488] text-white text-xs font-semibold hover:bg-teal-700 transition-colors"
-          >
-            Redeem in Verifier Console <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+
+          {qrError && (
+            <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{qrError}</span>
+            </div>
+          )}
+
+          {qrResult && (
+            <div className="bg-white border border-teal-200 rounded-xl p-5 space-y-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Issued by {qrResult.issuer_name}</p>
+                  <p className="text-xs text-slate-600">{qrResult.verification?.reason}</p>
+                </div>
+                <span className={`px-3 py-1 rounded-lg border text-xs font-extrabold ${outcomeBadgeClass(qrResult.verification?.outcome)}`}>
+                  {qrResult.verification?.outcome}
+                </span>
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-700 mb-1.5">Approved Claims Disclosed ONLY:</p>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  {Object.entries(qrResult.disclosed_claims || {}).map(([k, v]) => (
+                    <React.Fragment key={k}>
+                      <dt className="text-slate-500 font-semibold">{k}</dt>
+                      <dd className="text-slate-900 font-bold break-all">{String(v)}</dd>
+                    </React.Fragment>
+                  ))}
+                </dl>
+              </div>
+              <p className="text-[11px] text-slate-500 font-mono break-all">
+                Commitment: {qrResult.commitment_hash} · Uses remaining: <strong>0 (Consumed)</strong>
+              </p>
+            </div>
+          )}
         </div>
       )}
 

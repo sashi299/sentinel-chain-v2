@@ -27,6 +27,9 @@ export const denyRequest = (id) => api.post(`/api/consent/requests/${id}/deny`)
 export const cancelRequest = (id) => api.post(`/api/consent/requests/${id}/cancel`)
 export const redeemPresentation = (presentation_token) =>
   api.post('/api/consent/presentations/redeem', { presentation_token })
+export const createSelfShareQR = (payload) => api.post('/api/consent/self-share', payload)
+export const redeemPublicPresentation = (presentation_token) =>
+  api.post('/api/consent/presentations/redeem-public', { presentation_token })
 export const getConsentHistory = () => api.get('/api/consent/history')
 
 // AI Service Assistant & Connectors

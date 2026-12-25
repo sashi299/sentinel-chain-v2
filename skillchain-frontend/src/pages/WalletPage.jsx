@@ -1,6 +1,6 @@
 import { useAuth } from '../context/AuthContext'
 import React, { useEffect, useState } from 'react'
-import { Wallet, FileUp, ShieldCheck, Trash2, Download, Check, X, QrCode, AlertCircle, Clock } from 'lucide-react'
+import { Wallet, FileUp, ShieldCheck, Trash2, Download, Check, X, QrCode, AlertCircle, Clock, Share2, Copy } from 'lucide-react'
 import {
   getWalletVCs,
   listMyDocuments,
@@ -10,6 +10,7 @@ import {
   getIncomingRequests,
   approveRequest,
   denyRequest,
+  createSelfShareQR,
   getConsentHistory,
 } from '../services/sentinelService'
 
@@ -23,6 +24,10 @@ export default function WalletPage() {
   const [error, setError] = useState('')
   const [uploading, setUploading] = useState(false)
   const [activeQR, setActiveQR] = useState(null)
+  const [shareTarget, setShareTarget] = useState(null)
+  const [shareClaims, setShareClaims] = useState([])
+  const [shareTtl, setShareTtl] = useState(10)
+  const [copied, setCopied] = useState(false)
   const [selectedClaimsMap, setSelectedClaimsMap] = useState({})
   const [selectedCredMap, setSelectedCredMap] = useState({})
 
@@ -68,16 +73,61 @@ export default function WalletPage() {
   }
 
   const handleDownload = async (doc) => {
+    setError('')
     try {
       const res = await downloadDocumentBlob(doc.document_id)
       const url = window.URL.createObjectURL(res.data)
       const a = document.createElement('a')
       a.href = url
-      a.download = doc.original_filename
+      a.download = doc.original_filename || doc.filename || 'document.pdf'
       a.click()
       window.URL.revokeObjectURL(url)
     } catch (err) {
-      setError('Unable to download encrypted document')
+      setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Unable to download encrypted document.')
+    }
+  }
+
+  const openSharePicker = (vc) => {
+    setShareTarget(vc)
+    setShareClaims(Object.keys(vc.claims || {}))
+    setShareTtl(10)
+    setError('')
+  }
+
+  const toggleShareClaim = (k) => {
+    setShareClaims((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]))
+  }
+
+  const handleGenerateSelfQR = async () => {
+    if (!shareTarget) return
+    if (shareClaims.length === 0) {
+      setError('Select at least 1 field to share.')
+      return
+    }
+    setError('')
+    try {
+      const { data } = await createSelfShareQR({
+        credential_id: shareTarget.credential_id,
+        approved_claims: shareClaims,
+        presentation_ttl_minutes: Number(shareTtl) || 10,
+      })
+      setActiveQR(data)
+      setShareTarget(null)
+      setCopied(false)
+      await refresh()
+    } catch (err) {
+      setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Could not generate 1× QR code.')
+    }
+  }
+
+  const handleCopyLink = async () => {
+    if (!activeQR?.qr_payload) return
+    try {
+      await navigator.clipboard.writeText(activeQR.qr_payload)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setError('Copy failed — please copy the link manually.')
     }
   }
 
@@ -155,26 +205,88 @@ export default function WalletPage() {
       )}
 
       {activeQR && (
-        <div className="bg-teal-50 border border-teal-200 rounded-xl p-6 flex flex-col sm:flex-row items-start sm:items-center gap-6">
+        <div className="bg-teal-50 border border-teal-200 rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center gap-6 shadow-sm">
           <img
             src={`data:image/png;base64,${activeQR.qr_code_base64}`}
             alt="Temporary verification QR code"
-            className="w-36 h-36 bg-white p-2 rounded-lg border border-teal-300"
+            className="w-40 h-40 bg-white p-2 rounded-xl border border-teal-300 shrink-0"
           />
-          <div className="space-y-2 text-sm">
+          <div className="space-y-2.5 text-sm min-w-0 flex-1">
             <div className="flex items-center gap-2 font-bold text-teal-900">
-              <QrCode className="w-4 h-4" /> Short-Lived Presentation Created (One-Time Use)
+              <QrCode className="w-4 h-4" /> One-Time Scannable QR Ready
             </div>
             <p className="text-teal-800">
-              Disclosed claims ONLY: <span className="font-semibold">{activeQR.disclosed_claim_keys.join(', ')}</span>
+              Shared fields ONLY: <span className="font-semibold">{(activeQR.disclosed_claim_keys || []).join(', ')}</span>
             </p>
-            <p className="text-xs text-teal-700 break-all">
-              Token (share only with the intended verifier): <code className="bg-white px-1.5 py-0.5 rounded">{activeQR.presentation_token}</code>
-            </p>
+            {activeQR.qr_payload && (
+              <p className="text-xs text-teal-700 break-all">
+                Scan Link: <code className="bg-white px-1.5 py-0.5 rounded border border-teal-200">{activeQR.qr_payload}</code>
+              </p>
+            )}
             <p className="text-xs text-teal-700 flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5" /> Expires: {new Date(activeQR.expires_at).toLocaleString()}
+              <Clock className="w-3.5 h-3.5" /> Expires: {new Date(activeQR.expires_at).toLocaleString()} · Single scan only (2nd scan blocked)
             </p>
-            <button onClick={() => setActiveQR(null)} className="text-xs font-semibold text-teal-900 underline">Dismiss</button>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {activeQR.qr_payload && (
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D9488] text-white text-xs font-semibold hover:bg-teal-700"
+                >
+                  <Copy className="w-3.5 h-3.5" /> {copied ? 'Copied!' : 'Copy Share Link'}
+                </button>
+              )}
+              <a
+                href={`data:image/png;base64,${activeQR.qr_code_base64}`}
+                download="sentinel-1x-qr.png"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-teal-300 text-teal-900 text-xs font-semibold hover:bg-teal-100"
+              >
+                <Download className="w-3.5 h-3.5" /> Download QR PNG
+              </a>
+              <button onClick={() => setActiveQR(null)} className="px-2 py-1 text-xs font-semibold text-teal-900 underline">Dismiss</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {shareTarget && (
+        <div className="bg-white border-2 border-[#0D9488] rounded-2xl p-6 shadow-md space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-[#0F172A] flex items-center gap-2">
+                <Share2 className="w-4 h-4 text-[#0D9488]" /> Share Proof via 1× QR ({shareTarget.schema_id})
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">Choose ONLY the fields the receiver should see. Unchecked fields &amp; raw PDF stay private.</p>
+            </div>
+            <button onClick={() => setShareTarget(null)} className="p-1 text-slate-400 hover:text-slate-700" aria-label="Close share dialog">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2.5 text-xs">
+            {Object.entries(shareTarget.claims || {}).map(([k, v]) => (
+              <label key={k} className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer ${shareClaims.includes(k) ? 'bg-teal-50 border-teal-300 text-teal-900' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                <input type="checkbox" checked={shareClaims.includes(k)} onChange={() => toggleShareClaim(k)} />
+                <span className="font-semibold">{k}:</span>
+                <span className="truncate max-w-[140px]">{String(v)}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="text-xs font-medium text-slate-700 flex items-center gap-2">
+              Expires in:
+              <select className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" value={shareTtl} onChange={(e) => setShareTtl(Number(e.target.value))}>
+                <option value={5}>5 minutes</option>
+                <option value={10}>10 minutes</option>
+                <option value={30}>30 minutes</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={handleGenerateSelfQR}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700"
+            >
+              <QrCode className="w-3.5 h-3.5" /> Generate 1× Scannable QR
+            </button>
           </div>
         </div>
       )}
@@ -233,6 +345,17 @@ export default function WalletPage() {
                         {vc.source_document_sha256 ? ` · Doc SHA-256: ${vc.source_document_sha256.slice(0, 16)}…` : ''}
                       </p>
                     )}
+                    {vc.status === 'ACTIVE' && (
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() => openSharePicker(vc)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700 transition-colors"
+                        >
+                          <Share2 className="w-3.5 h-3.5" /> Share (1× QR)
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -244,7 +367,7 @@ export default function WalletPage() {
             <h2 className="text-lg font-bold text-[#0F172A]">Encrypted Uploaded Documents ({docs.length})</h2>
             {docs.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
-                No documents uploaded. PDF/image uploads are encrypted with Fernet before storage.
+                No documents uploaded. PDF/image uploads (≤ 500 KB) are encrypted with AES-256-GCM right in your browser before storage.
               </div>
             ) : (
               <div className="space-y-3">
@@ -273,9 +396,11 @@ export default function WalletPage() {
                       )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <button onClick={() => handleDownload(doc)} className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700" aria-label={`Download ${doc.original_filename}`}>
-                        <Download className="w-4 h-4" />
-                      </button>
+                      {doc.download_available !== false && (
+                        <button onClick={() => handleDownload(doc)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold" aria-label={`Download ${doc.original_filename}`}>
+                          <Download className="w-4 h-4" /> Download
+                        </button>
+                      )}
                       <button onClick={() => handleDelete(doc.document_id)} className="p-2 rounded-lg border border-red-200 hover:bg-red-50 text-red-600" aria-label={`Delete ${doc.original_filename}`}>
                         <Trash2 className="w-4 h-4" />
                       </button>
