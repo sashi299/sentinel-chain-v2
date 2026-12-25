@@ -513,7 +513,7 @@ export async function firebaseAxiosAdapter(config) {
           }
         })
         .filter((d) => !d.is_deleted)
-        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
       return makeAxiosResponse(config, 200, { documents: docs })
     }
 
@@ -617,7 +617,7 @@ export async function firebaseAxiosAdapter(config) {
       if (!profile.org_id) return makeAxiosResponse(config, 200, { credentials: [] })
       const q = query(collection(fbDb, 'sc2_credentials'), where('issuer_org_id', '==', profile.org_id))
       const snap = await getDocs(q)
-      const list = snap.docs.map((d) => d.data()).sort((a, b) => b.issued_at.localeCompare(a.issued_at))
+      const list = snap.docs.map((d) => d.data()).sort((a, b) => String(b.issued_at || b.created_at || '').localeCompare(String(a.issued_at || a.created_at || '')))
       return makeAxiosResponse(config, 200, { credentials: list })
     }
 
@@ -625,7 +625,7 @@ export async function firebaseAxiosAdapter(config) {
       const { fbUser } = await requireProfile(config, ['citizen'])
       const q = query(collection(fbDb, 'sc2_credentials'), where('holder_user_id', '==', fbUser.uid))
       const snap = await getDocs(q)
-      const list = snap.docs.map((d) => d.data()).sort((a, b) => b.issued_at.localeCompare(a.issued_at))
+      const list = snap.docs.map((d) => d.data()).sort((a, b) => String(b.issued_at || b.created_at || '').localeCompare(String(a.issued_at || a.created_at || '')))
       return makeAxiosResponse(config, 200, { credentials: list })
     }
 
