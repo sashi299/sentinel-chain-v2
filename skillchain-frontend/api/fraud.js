@@ -1,0 +1,107 @@
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' })
+  }
+
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim()
+  if (!apiKey) {
+    return res.status(200).json({
+      configured: false,
+      external_llm_used: false,
+      provider_mode: 'not_configured',
+    })
+  }
+
+  try {
+    const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
+    const filename = String(body.filename || 'document.pdf').slice(0, 120)
+    const mimeType = String(body.mime_type || 'application/pdf')
+    const fileB64 = String(body.file_base64 || '')
+    const metadataFlags = Array.isArray(body.metadata_flags) ? body.metadata_flags : []
+
+    if (!fileB64 || fileB64.length > 5600000) {
+      return res.status(400).json({ error: 'Missing or oversized document payload (max 4 MB).' })
+    }
+
+    const prompt = [
+      'You are Sentinel Chain AI Document & Fraud Inspector.',
+      'Inspect the attached certificate/document carefully for visual tampering, inconsistent fonts/alignment, editing artifacts, missing issuer details, and extract key summary metadata.',
+      'Be honest: AI inspection is advisory risk analysis, never cryptographic proof of authenticity.',
+      'Output ONLY valid JSON matching this exact schema:',
+      '{',
+      '  "risk_percent": integer (0 to 100),',
+      '  "level": "LOW" | "MEDIUM" | "HIGH",',
+      '  "document_type": string,',
+      '  "extracted_summary": { "title": string, "issuer": string, "recipient_or_subject": string },',
+      '  "reasons": [string (concise specific observations, 2 to 5 items)],',
+      '  "note": string (1 sentence advisory summary)',
+      '}',
+      `Filename: ${filename}`,
+      `PDF Structural Flags Detected: ${JSON.stringify(metadataFlags)}`,
+    ].join('\n')
+
+    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash'
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: prompt },
+                { inlineData: { mimeType, data: fileB64 } },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.15,
+            responseMimeType: 'application/json',
+          },
+        }),
+      }
+    )
+
+    if (!resp.ok) {
+      const errText = await resp.text()
+      return res.status(502).json({
+        configured: true,
+        external_llm_used: false,
+        error: `Gemini API error (${resp.status})`,
+        detail: errText.slice(0, 300),
+      })
+    }
+
+    const data = await resp.json()
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}'
+    const parsed = JSON.parse(rawText)
+    const risk = Math.min(100, Math.max(0, Math.round(Number(parsed.risk_percent ?? 15))))
+    const level = ['LOW', 'MEDIUM', 'HIGH'].includes(String(parsed.level || '').toUpperCase())
+      ? String(parsed.level).toUpperCase()
+      : risk >= 70
+        ? 'HIGH'
+        : risk >= 35
+          ? 'MEDIUM'
+          : 'LOW'
+
+    return res.status(200).json({
+      configured: true,
+      external_llm_used: true,
+      provider_mode: model,
+      risk_percent: risk,
+      level,
+      document_type: String(parsed.document_type || 'Document'),
+      extracted_summary: parsed.extracted_summary || null,
+      reasons: Array.isArray(parsed.reasons) ? parsed.reasons.slice(0, 6).map(String) : [],
+      note: String(parsed.note || 'AI inspection complete. Cryptographic verification still requires an issuer-signed credential.'),
+    })
+  } catch (err) {
+    return res.status(500).json({
+      configured: true,
+      external_llm_used: false,
+      error: err?.message || 'AI fraud inspection failed',
+    })
+  }
+}

@@ -1121,10 +1121,11 @@ export async function firebaseAxiosAdapter(config) {
       })
     }
 
-    // ---- FRAUD SCAN (Client-side heuristic prototype) ----
+    // ---- FRAUD SCAN (Calls /api/fraud Gemini AI when GEMINI_API_KEY is set; heuristic fallback) ----
     if (method === 'POST' && path === '/api/fraud/scan-pdf') {
       const file = body instanceof FormData ? body.get('file') : null
-      if (!file) throw makeAxiosError(config, 422, 'Select a valid PDF file.')
+      if (!file) throw makeAxiosError(config, 422, 'Select a valid PDF or image file.')
+      if (file.size > 4 * 1024 * 1024) throw makeAxiosError(config, 413, 'File must be under 4 MB for AI inspection.')
       const raw = new Uint8Array(await file.arrayBuffer())
       const text = new TextDecoder('latin1').decode(raw.slice(0, Math.min(raw.length, 200000)))
       const eofCount = (text.match(/%%EOF/g) || []).length
@@ -1140,12 +1141,36 @@ export async function firebaseAxiosAdapter(config) {
         score += 35
         reasons.push(`Metadata mentions editing tool (${foundEditor})`)
       }
+
+      try {
+        const aiResp = await fetch('/api/fraud', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name,
+            mime_type: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'),
+            file_base64: bytesToBase64(raw),
+            metadata_flags: reasons,
+          }),
+        })
+        if (aiResp.ok) {
+          const aiData = await aiResp.json()
+          if (aiData?.external_llm_used) {
+            return makeAxiosResponse(config, 200, aiData)
+          }
+        }
+      } catch {
+        // Fallback to heuristic below
+      }
+
       score = Math.min(95, score)
       return makeAxiosResponse(config, 200, {
+        external_llm_used: false,
+        provider_mode: 'metadata_heuristic',
         risk_percent: score,
         level: score >= 70 ? 'HIGH' : score >= 35 ? 'MEDIUM' : 'LOW',
-        reasons,
-        note: 'Client-side heuristic metadata prototype — NOT proof of fraud or authenticity.',
+        reasons: reasons.length ? reasons : ['No editing-tool metadata flags detected.'],
+        note: 'Metadata heuristic check only. Add GEMINI_API_KEY in Vercel for full Gemini AI visual & content inspection.',
       })
     }
 
