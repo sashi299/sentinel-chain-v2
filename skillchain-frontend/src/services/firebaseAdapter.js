@@ -779,14 +779,101 @@ export async function firebaseAxiosAdapter(config) {
     }
 
     if (method === 'POST' && path === '/api/assistant/checklist') {
-      await requireProfile(config, ['citizen'])
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const reqQuery = String(body.query || '').trim()
       const wf = DEMO_WORKFLOWS[body.workflow_id] || DEMO_WORKFLOWS.scholarship_application_v1
+
+      let credMeta = []
+      if (body.include_credential_metadata) {
+        const cSnap = await getDocs(query(collection(fbDb, 'sc2_credentials'), where('holder_user_id', '==', fbUser.uid)))
+        credMeta = cSnap.docs.map((d) => {
+          const v = d.data()
+          return { credential_id: v.credential_id, schema_id: v.schema_id, status: v.status, valid_until: v.valid_until || null }
+        })
+      }
+
+      let docMeta = []
+      if (body.include_document_metadata) {
+        const dSnap = await getDocs(query(collection(fbDb, 'sc2_documents'), where('owner_user_id', '==', fbUser.uid)))
+        docMeta = dSnap.docs.map((d) => d.data()).filter((x) => !x.is_deleted).map((x) => ({
+          document_id: x.document_id,
+          classification: x.document_type || 'degree',
+          verification_status: x.verification_status,
+        }))
+      }
+
+      // Try real server-side Gemini API (/api/assistant Vercel Serverless Function) first
+      try {
+        const aiResp = await fetch('/api/assistant', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: reqQuery,
+            workflow_id: body.workflow_id || wf.workflow_id,
+            credential_metadata: credMeta,
+            document_metadata: docMeta,
+          }),
+        })
+        if (aiResp.ok) {
+          const aiData = await aiResp.json()
+          if (aiData?.external_llm_used && Array.isArray(aiData.checklist) && aiData.checklist.length > 0) {
+            return makeAxiosResponse(config, 200, aiData)
+          }
+        }
+      } catch {
+        // Fallback to deterministic metadata matcher below
+      }
+
+      // Deterministic deduplicated fallback (matches real Firestore credentials/documents)
+      const seen = new Set()
+      const items = wf.requirements
+        .filter((r) => {
+          if (seen.has(r.id)) return false
+          seen.add(r.id)
+          return true
+        })
+        .map((req) => {
+          const acceptedSchemas = req.accepted_schemas || []
+          const acceptedDocTypes = req.accepted_doc_types || []
+          let status = 'MISSING'
+          let note = 'No matching item found in your approved metadata.'
+          if (acceptedSchemas.length > 0) {
+            const matches = credMeta.filter((c) => acceptedSchemas.includes(c.schema_id))
+            const active = matches.find((c) => c.status === 'ACTIVE')
+            if (active) {
+              status = 'READY'
+              note = `Active credential matches ${active.schema_id}.`
+            } else if (matches.length > 0) {
+              status = 'REVOKED'
+              note = 'Matching credential is revoked — request a replacement from the issuer.'
+            } else if (!body.include_credential_metadata) {
+              note = 'Enable credential metadata checkbox to auto-check your wallet.'
+            }
+          } else if (acceptedDocTypes.length > 0) {
+            const docs = docMeta.filter((d) => acceptedDocTypes.includes(d.classification))
+            if (docs.length > 0) {
+              status = 'UPLOADED_UNVERIFIED'
+              note = 'Supporting document uploaded (unverified until signed by an issuer).'
+            } else if (!body.include_document_metadata) {
+              note = 'Enable document metadata checkbox to auto-check uploaded files.'
+            }
+          }
+          return {
+            requirement_id: req.id,
+            label: req.label,
+            status,
+            rule_source: `${wf.workflow_id} · rule engine`,
+            note,
+          }
+        })
+
       return makeAxiosResponse(config, 200, {
         workflow_id: wf.workflow_id,
-        title: wf.title,
-        is_demo: true,
-        checklist: wf.requirements.map((r) => ({ ...r, status: 'NEEDS_REVIEW' })),
-        disclaimer: 'Deterministic DEMO CONFIGURATION rule engine — no external LLM invoked.',
+        title: wf.title.replace(' (DEMO CONFIGURATION)', ''),
+        guidance_notice: 'Rule-engine guidance (add GEMINI_API_KEY in Vercel Env Vars for live AI checklists). Not official approval.',
+        external_llm_used: false,
+        provider_mode: 'deterministic_rule_engine',
+        checklist: items,
       })
     }
 

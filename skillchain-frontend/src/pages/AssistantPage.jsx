@@ -11,6 +11,7 @@ export default function AssistantPage() {
   const [includeCreds, setIncludeCreds] = useState(false)
   const [includeDocs, setIncludeDocs] = useState(false)
   const [checklist, setChecklist] = useState(null)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -22,6 +23,7 @@ export default function AssistantPage() {
   const handleGenerate = async (e) => {
     e.preventDefault()
     setError('')
+    setLoading(true)
     try {
       const { data } = await generateChecklist({
         query,
@@ -36,6 +38,8 @@ export default function AssistantPage() {
           err.response?.data?.detail ||
           'Sign in as a Citizen/Holder to generate a personalized checklist.'
       )
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -57,7 +61,7 @@ export default function AssistantPage() {
           <Bot className="w-6 h-6 text-[#0D9488]" /> AI Checklist Assistant
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Uses deterministic, versioned <strong>DEMO CONFIGURATION</strong> rules. External LLM processing is disabled by default.
+          Uses <strong>Gemini AI</strong> when <code>GEMINI_API_KEY</code> is configured server-side; otherwise checks your opt-in metadata with deterministic deduplicated rules.
         </p>
       </div>
 
@@ -102,8 +106,8 @@ export default function AssistantPage() {
             <span>Allow reading my uploaded document <strong>classification metadata only</strong> (never raw contents).</span>
           </label>
         </div>
-        <button type="submit" disabled={!auth?.isAuthenticated} className="px-5 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] disabled:opacity-50">
-          {auth?.isAuthenticated ? 'Generate Checklist' : 'Sign in as Citizen to Run'}
+        <button type="submit" disabled={!auth?.isAuthenticated || loading} className="px-5 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] disabled:opacity-50">
+          {!auth?.isAuthenticated ? 'Sign in as Citizen to Run' : loading ? 'Generating...' : 'Generate Checklist'}
         </button>
       </form>
 
@@ -111,16 +115,21 @@ export default function AssistantPage() {
         <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-lg font-bold text-[#0F172A]">{checklist.title}</h2>
-              <p className="text-xs text-slate-500">{checklist.guidance_notice}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-bold text-[#0F172A]">{checklist.title}</h2>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${checklist.external_llm_used ? 'bg-teal-50 text-teal-800 border-teal-200' : 'bg-slate-100 text-slate-600 border-slate-300'}`}>
+                  {checklist.external_llm_used ? `AI: ${checklist.provider_mode}` : 'Rule Engine (No LLM Key Set)'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">{checklist.guidance_notice}</p>
             </div>
             <button onClick={exportJson} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50">
               <Download className="w-3.5 h-3.5" /> Export JSON
             </button>
           </div>
           <div className="space-y-3">
-            {checklist.checklist.map((item) => (
-              <div key={item.requirement_id} className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {(checklist.checklist || []).map((item, idx) => (
+              <div key={item.requirement_id || `${idx}-${item.label}`} className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <p className="text-sm font-bold text-[#0F172A]">{item.label}</p>
                   <p className="text-xs text-slate-600">{item.note}</p>

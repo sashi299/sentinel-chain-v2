@@ -102,7 +102,7 @@ export default function IssuerPage() {
               onChange={(e) => setSchemaId(e.target.value)}
             >
               {schemas.map((s) => (
-                <option key={s.schema_id} value={s.schema_id}>{s.name} ({s.schema_id})</option>
+                <option key={s.schema_id} value={s.schema_id}>{s.name || s.title || s.schema_id} ({s.schema_id})</option>
               ))}
             </select>
           </div>
