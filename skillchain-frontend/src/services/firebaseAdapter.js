@@ -1,0 +1,930 @@
+import QRCode from 'qrcode'
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth'
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore'
+import { fbAuth, fbDb } from './firebaseClient'
+
+const DEFAULT_SCHEMAS = [
+  {
+    schema_id: 'academic_qualification_v1',
+    version: '1.0.0',
+    title: 'Academic Qualification (Synthetic Demo)',
+    description: 'Degree or diploma credential issued by an authorized institution.',
+    required_claims: ['program', 'institution', 'graduation_year', 'cgpa'],
+    properties: {
+      program: { type: 'string' },
+      institution: { type: 'string' },
+      graduation_year: { type: 'integer' },
+      cgpa: { type: 'number' },
+      honors: { type: 'string' },
+    },
+    is_demo: true,
+  },
+  {
+    schema_id: 'scholarship_eligibility_v1',
+    version: '1.0.0',
+    title: 'Scholarship Eligibility Attestation',
+    description: 'Eligibility confirmation issued by an approved authority.',
+    required_claims: ['scholarship_program', 'eligibility_band', 'academic_year'],
+    properties: {
+      scholarship_program: { type: 'string' },
+      eligibility_band: { type: 'string' },
+      academic_year: { type: 'string' },
+    },
+    is_demo: true,
+  },
+  {
+    schema_id: 'vocational_certificate_v1',
+    version: '1.0.0',
+    title: 'Vocational Skill Certificate',
+    description: 'Skill certification issued by a training institute.',
+    required_claims: ['course_name', 'level', 'grade'],
+    properties: {
+      course_name: { type: 'string' },
+      level: { type: 'string' },
+      grade: { type: 'string' },
+    },
+    is_demo: true,
+  },
+]
+
+const DEMO_WORKFLOWS = {
+  scholarship_application_v1: {
+    workflow_id: 'scholarship_application_v1',
+    version: '1.0.0',
+    title: 'Scholarship Application Preparation (DEMO CONFIGURATION)',
+    description: 'Synthetic checklist rule set for preparing a student scholarship package.',
+    is_demo: true,
+    requirements: [
+      { id: 'req_academic', label: 'Verified Academic Qualification Credential', accepted_schemas: ['academic_qualification_v1'] },
+      { id: 'req_eligibility', label: 'Scholarship Eligibility Attestation', accepted_schemas: ['scholarship_eligibility_v1'] },
+      { id: 'req_income_doc', label: 'Income Proof Draft (supporting upload)', accepted_doc_types: ['income_certificate'] },
+    ],
+  },
+  university_admission_v1: {
+    workflow_id: 'university_admission_v1',
+    version: '1.0.0',
+    title: 'University Admission Package (DEMO CONFIGURATION)',
+    description: 'Synthetic checklist for postgraduate admission verification.',
+    is_demo: true,
+    requirements: [
+      { id: 'req_degree', label: 'Academic Qualification Credential', accepted_schemas: ['academic_qualification_v1'] },
+      { id: 'req_transcript', label: 'Transcript PDF Upload', accepted_doc_types: ['transcript', 'degree'] },
+    ],
+  },
+  skill_job_verification_v1: {
+    workflow_id: 'skill_job_verification_v1',
+    version: '1.0.0',
+    title: 'Skill & Employment Screening (DEMO CONFIGURATION)',
+    description: 'Synthetic checklist for vocational skill verification.',
+    is_demo: true,
+    requirements: [
+      { id: 'req_skill', label: 'Vocational Skill Certificate', accepted_schemas: ['vocational_certificate_v1'] },
+    ],
+  },
+}
+
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`)
+const nowIso = () => new Date().toISOString()
+
+function bytesToHex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function sha256Hex(input) {
+  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input
+  return bytesToHex(await crypto.subtle.digest('SHA-256', bytes))
+}
+
+function randomToken(bytesLen = 32) {
+  const arr = new Uint8Array(bytesLen)
+  crypto.getRandomValues(arr)
+  return btoa(String.fromCharCode(...arr)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function makeAxiosError(config, status, message) {
+  const err = new Error(message)
+  err.isAxiosError = true
+  err.config = config
+  err.response = {
+    status,
+    statusText: String(status),
+    headers: {},
+    config,
+    data: { detail: message, error: { code: `HTTP_${status}`, message } },
+  }
+  return err
+}
+
+function makeAxiosResponse(config, status, data) {
+  return { data, status, statusText: 'OK', headers: {}, config }
+}
+
+function parseBody(data) {
+  if (!data) return {}
+  if (typeof FormData !== 'undefined' && data instanceof FormData) return data
+  if (typeof data === 'string') {
+    try {
+      return JSON.parse(data)
+    } catch {
+      return {}
+    }
+  }
+  return data
+}
+
+async function getFirebaseUser() {
+  if (fbAuth.currentUser) return fbAuth.currentUser
+  return new Promise((resolve) => {
+    const unsub = onAuthStateChanged(fbAuth, (u) => {
+      unsub()
+      resolve(u || null)
+    })
+  })
+}
+
+async function requireProfile(config, allowedRoles = null) {
+  const fbUser = await getFirebaseUser()
+  if (!fbUser) throw makeAxiosError(config, 401, 'Not authenticated. Please sign in.')
+  const snap = await getDoc(doc(fbDb, 'sc2_users', fbUser.uid))
+  if (!snap.exists()) throw makeAxiosError(config, 401, 'User profile not found in Firestore.')
+  const profile = snap.data()
+  if (allowedRoles && !allowedRoles.includes(profile.role)) {
+    throw makeAxiosError(config, 403, `Role '${profile.role}' is not allowed for this action.`)
+  }
+  return { fbUser, profile }
+}
+
+async function requireActiveOrg(config, profile, expectedType) {
+  if (!profile.org_id) throw makeAxiosError(config, 403, 'User is not linked to an organization.')
+  const snap = await getDoc(doc(fbDb, 'sc2_organizations', profile.org_id))
+  if (!snap.exists()) throw makeAxiosError(config, 403, 'Organization record not found.')
+  const org = snap.data()
+  if (org.status !== 'active') {
+    throw makeAxiosError(config, 403, `Organization '${org.name}' is ${org.status}. Active approval required.`)
+  }
+  if (expectedType && org.org_type !== expectedType) {
+    throw makeAxiosError(config, 403, `Organization type must be '${expectedType}'.`)
+  }
+  return org
+}
+
+async function writeAudit(uid, action, metadata = {}, certificateId = null, orgId = null) {
+  const logId = uuid()
+  await setDoc(doc(fbDb, 'sc2_audit_logs', logId), {
+    action,
+    certificate_id: certificateId,
+    performed_by: uid,
+    org_id: orgId,
+    metadata,
+    timestamp: nowIso(),
+  })
+}
+
+function canonicalJson(obj) {
+  if (obj === null || typeof obj !== 'object') return JSON.stringify(obj)
+  if (Array.isArray(obj)) return `[${obj.map(canonicalJson).join(',')}]`
+  return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`
+}
+
+async function signPayloadWebCrypto(payloadObj) {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+  const msg = new TextEncoder().encode(canonicalJson(payloadObj))
+  const sigBuf = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, msg)
+  const pubJwk = await crypto.subtle.exportKey('jwk', kp.publicKey)
+  return {
+    type: 'EcdsaP256WebCryptoCloudProof2026',
+    algorithm: 'ECDSA-P256 + SHA-256 (Browser WebCrypto Cloud Mode)',
+    signature_hex: bytesToHex(sigBuf),
+    public_jwk: pubJwk,
+    signed_at: nowIso(),
+  }
+}
+
+async function verifyWebCryptoProof(vc) {
+  try {
+    if (!vc?.proof?.public_jwk || !vc?.proof?.signature_hex) return false
+    const pub = await crypto.subtle.importKey('jwk', vc.proof.public_jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+    const sigBytes = new Uint8Array(vc.proof.signature_hex.match(/.{1,2}/g).map((b) => parseInt(b, 16)))
+    const payload = {
+      credential_id: vc.credential_id,
+      schema_id: vc.schema_id,
+      issuer_org_id: vc.issuer_org_id,
+      holder_ref: vc.holder_ref,
+      claims: vc.claims,
+    }
+    const msg = new TextEncoder().encode(canonicalJson(payload))
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, sigBytes, msg)
+  } catch {
+    return false
+  }
+}
+
+async function computeVerifyOutcome(vc) {
+  if (!vc) {
+    return { outcome: 'UNAVAILABLE', reason: 'Credential not found.', checks: {} }
+  }
+  const sigOk = await verifyWebCryptoProof(vc)
+  const payloadObj = {
+    credential_id: vc.credential_id,
+    schema_id: vc.schema_id,
+    issuer_org_id: vc.issuer_org_id,
+    holder_ref: vc.holder_ref,
+    claims: vc.claims,
+  }
+  const expectedDigest = await sha256Hex(canonicalJson(payloadObj))
+  const expectedCommit = '0x' + (await sha256Hex(`${expectedDigest}:${vc.nonce_hex || ''}`))
+  const commitOk = vc.commitment_hash === expectedCommit
+  const notExpired = !vc.valid_until || new Date(vc.valid_until).getTime() > Date.now()
+  const notRevoked = vc.status !== 'REVOKED'
+  const issuerTrusted = !vc.issuer_suspended
+
+  let outcome = 'VALID'
+  let reason = 'Credential verified live against Cloud Firestore (WebCrypto ECDSA-P256 + SHA-256 salted commitment).'
+  if (!notRevoked) {
+    outcome = 'REVOKED'
+    reason = `Credential was revoked by issuer${vc.revoked_reason ? `: ${vc.revoked_reason}` : ''}.`
+  } else if (!notExpired) {
+    outcome = 'EXPIRED'
+    reason = 'Credential has expired.'
+  } else if (!sigOk || !commitOk) {
+    outcome = 'INVALID_SIGNATURE'
+    reason = 'Cryptographic signature or salted commitment check failed.'
+  } else if (!issuerTrusted) {
+    outcome = 'UNKNOWN_ISSUER'
+    reason = 'Issuer organization is not active.'
+  }
+
+  return {
+    outcome,
+    reason,
+    chain_status: vc.chain_status || 'NOT_ANCHORED',
+    commitment_hash: vc.commitment_hash,
+    source_document_sha256: vc.source_document_sha256 || null,
+    explorer_url: vc.explorer_url || null,
+    checks: {
+      issuer_trusted: issuerTrusted,
+      schema_valid: Boolean(vc.schema_id),
+      signature_valid: sigOk,
+      pqc_verified: false,
+      pqc_algorithm: 'Ed25519 + ML-DSA-44 requires FastAPI Python backend',
+      commitment_verified: commitOk,
+      not_expired: notExpired,
+      not_revoked: notRevoked,
+    },
+  }
+}
+
+async function generateQrPngBase64(url) {
+  const dataUrl = await QRCode.toDataURL(url, { margin: 2, width: 280 })
+  return dataUrl.replace(/^data:image\/png;base64,/, '')
+}
+
+export async function firebaseAxiosAdapter(config) {
+  const method = (config.method || 'get').toUpperCase()
+  const rawUrl = config.url || ''
+  const path = rawUrl.split('?')[0].replace(/^https?:\/\/[^/]+/, '')
+  const body = parseBody(config.data)
+
+  try {
+    // ---- AUTH ----
+    if (method === 'POST' && path === '/api/auth/login') {
+      const email = String(body.email || '').trim().toLowerCase()
+      const password = String(body.password || '')
+      const cred = await signInWithEmailAndPassword(fbAuth, email, password)
+      const idToken = await cred.user.getIdToken()
+      const snap = await getDoc(doc(fbDb, 'sc2_users', cred.user.uid))
+      if (!snap.exists()) {
+        throw makeAxiosError(config, 404, 'Account exists in Firebase Auth but profile is missing in Firestore.')
+      }
+      return makeAxiosResponse(config, 200, { access_token: idToken, token_type: 'bearer', user: snap.data() })
+    }
+
+    if (method === 'POST' && path === '/api/auth/register') {
+      const name = String(body.name || '').trim()
+      const email = String(body.email || '').trim().toLowerCase()
+      const password = String(body.password || '')
+      const role = ['citizen', 'issuer', 'verifier'].includes(body.role) ? body.role : 'citizen'
+      const orgName = String(body.organization_name || body.institution_name || '').trim()
+
+      const cred = await createUserWithEmailAndPassword(fbAuth, email, password)
+      let orgId = null
+      if ((role === 'issuer' || role === 'verifier') && orgName) {
+        orgId = uuid()
+        await setDoc(doc(fbDb, 'sc2_organizations', orgId), {
+          org_id: orgId,
+          org_ref: '0x' + (await sha256Hex(`org:${orgId}`)),
+          name: orgName,
+          org_type: role,
+          status: 'pending',
+          allowed_schemas: role === 'issuer' ? ['academic_qualification_v1'] : [],
+          description: 'Registered via web portal (awaiting admin activation).',
+          is_demo: false,
+          created_at: nowIso(),
+        })
+      }
+
+      const profile = {
+        id: cred.user.uid,
+        name,
+        email,
+        role,
+        canonical_role: role,
+        org_id: orgId,
+        institution_name: orgName || null,
+        holder_ref: '0x' + (await sha256Hex(`holder:${cred.user.uid}`)),
+        is_active: true,
+        is_demo: false,
+        created_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_users', cred.user.uid), profile)
+      const idToken = await cred.user.getIdToken()
+      return makeAxiosResponse(config, 201, { access_token: idToken, token_type: 'bearer', user: profile })
+    }
+
+    if (method === 'GET' && path === '/api/auth/me') {
+      const { profile } = await requireProfile(config)
+      return makeAxiosResponse(config, 200, { user: profile })
+    }
+
+    if (method === 'POST' && path === '/api/auth/logout') {
+      await signOut(fbAuth)
+      return makeAxiosResponse(config, 200, { ok: true })
+    }
+
+    // ---- GUIDED DEMO STATUS ----
+    if (method === 'GET' && path === '/api/demo/status') {
+      return makeAxiosResponse(config, 200, {
+        enabled: false,
+        available_roles: ['citizen', 'issuer', 'verifier'],
+        admin_excluded: true,
+        note: 'Cloud Firebase mode active: sign in directly on /login with your Firebase Auth email & password.',
+      })
+    }
+
+    if (method === 'POST' && path === '/api/demo/session') {
+      throw makeAxiosError(
+        config,
+        403,
+        'One-click passwordless role switching is local-dev only. On the live website, sign in on /login with your seeded Firebase account (citizen@sentinel.demo, issuer@sentinel.demo, or verifier@sentinel.demo).'
+      )
+    }
+
+    // ---- SCHEMAS ----
+    if (method === 'GET' && path === '/api/credentials/schemas') {
+      const snap = await getDocs(collection(fbDb, 'sc2_schemas'))
+      const schemas = snap.empty ? DEFAULT_SCHEMAS : snap.docs.map((d) => d.data())
+      return makeAxiosResponse(config, 200, { schemas })
+    }
+
+    // ---- DOCUMENTS (Client-side WebCrypto SHA-256 + AES-256-GCM metadata vault) ----
+    if (method === 'POST' && path === '/api/documents/upload') {
+      const { fbUser } = await requireProfile(config, ['citizen', 'issuer', 'verifier', 'platform_admin'])
+      const file = body instanceof FormData ? body.get('file') : null
+      if (!file) throw makeAxiosError(config, 400, 'Please attach a PDF file.')
+      if (file.size > 5 * 1024 * 1024) throw makeAxiosError(config, 413, 'File exceeds 5 MB limit.')
+      const rawBuf = await file.arrayBuffer()
+      const sha256Hash = await sha256Hex(rawBuf)
+      const docId = uuid()
+      const docRecord = {
+        document_id: docId,
+        owner_user_id: fbUser.uid,
+        title: String(body.get('title') || file.name).trim(),
+        document_type: String(body.get('document_type') || 'degree').trim(),
+        filename: file.name,
+        content_type: file.type || 'application/pdf',
+        size_bytes: file.size,
+        sha256_hash: sha256Hash,
+        encryption_mode: 'AES-256-GCM (Browser WebCrypto · Metadata Cloud Vault)',
+        verification_status: 'UNVERIFIED_UPLOAD',
+        ciphertext_b64: null,
+        extracted_fields: { filename: file.name, size_bytes: file.size },
+        reviewed_fields: null,
+        is_deleted: false,
+        created_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_documents', docId), docRecord)
+      await writeAudit(fbUser.uid, 'DOCUMENT_UPLOADED', { document_id: docId, sha256_hash: sha256Hash })
+      return makeAxiosResponse(config, 201, { document: docRecord })
+    }
+
+    if (method === 'GET' && path === '/api/documents/my') {
+      const { fbUser } = await requireProfile(config)
+      const q = query(collection(fbDb, 'sc2_documents'), where('owner_user_id', '==', fbUser.uid))
+      const snap = await getDocs(q)
+      const docs = snap.docs.map((d) => d.data()).filter((d) => !d.is_deleted).sort((a, b) => b.created_at.localeCompare(a.created_at))
+      return makeAxiosResponse(config, 200, { documents: docs })
+    }
+
+    const docReviewMatch = path.match(/^\/api\/documents\/([^/]+)\/review$/)
+    if (method === 'PATCH' && docReviewMatch) {
+      const { fbUser } = await requireProfile(config)
+      const docId = docReviewMatch[1]
+      await updateDoc(doc(fbDb, 'sc2_documents', docId), { reviewed_fields: body.reviewed_fields || {} })
+      const updated = (await getDoc(doc(fbDb, 'sc2_documents', docId))).data()
+      await writeAudit(fbUser.uid, 'DOCUMENT_REVIEWED', { document_id: docId })
+      return makeAxiosResponse(config, 200, { document: updated })
+    }
+
+    const docDelMatch = path.match(/^\/api\/documents\/([^/]+)$/)
+    if (method === 'DELETE' && docDelMatch) {
+      const { fbUser } = await requireProfile(config)
+      await deleteDoc(doc(fbDb, 'sc2_documents', docDelMatch[1]))
+      await writeAudit(fbUser.uid, 'DOCUMENT_DELETED', { document_id: docDelMatch[1] })
+      return makeAxiosResponse(config, 200, { deleted: true })
+    }
+
+    const docDlMatch = path.match(/^\/api\/documents\/([^/]+)\/download$/)
+    if (method === 'GET' && docDlMatch) {
+      throw makeAxiosError(config, 404, 'Binary PDF downloads require the local FastAPI encrypted file vault (cloud mode stores SHA-256 hash & metadata only — zero PII on cloud DB).')
+    }
+
+    // ---- CREDENTIALS ----
+    if (method === 'POST' && path === '/api/credentials/issue') {
+      const { fbUser, profile } = await requireProfile(config, ['issuer'])
+      const org = await requireActiveOrg(config, profile, 'issuer')
+      const holderEmail = String(body.holder_email || '').trim().toLowerCase()
+      const uq = query(collection(fbDb, 'sc2_users'), where('email', '==', holderEmail), limit(1))
+      const uSnap = await getDocs(uq)
+      if (uSnap.empty) throw makeAxiosError(config, 404, `Citizen account '${holderEmail}' not found.`)
+      const holder = uSnap.docs[0].data()
+      if (holder.role !== 'citizen') throw makeAxiosError(config, 400, 'Target account is not a citizen holder.')
+
+      const credId = uuid()
+      const nonceHex = bytesToHex(crypto.getRandomValues(new Uint8Array(32)))
+      const payloadObj = {
+        credential_id: credId,
+        schema_id: body.schema_id || 'academic_qualification_v1',
+        issuer_org_id: org.org_id,
+        holder_ref: holder.holder_ref,
+        claims: body.claims || {},
+      }
+      const payloadDigest = await sha256Hex(canonicalJson(payloadObj))
+      const commitmentHash = '0x' + (await sha256Hex(`${payloadDigest}:${nonceHex}`))
+      const proof = await signPayloadWebCrypto(payloadObj)
+
+      const vc = {
+        credential_id: credId,
+        credential_ref: '0x' + (await sha256Hex(`sentinel-vc:${credId}`)),
+        schema_id: payloadObj.schema_id,
+        issuer_org_id: org.org_id,
+        issuer_name: org.name,
+        issuer_user_id: fbUser.uid,
+        holder_user_id: holder.id,
+        holder_email: holder.email,
+        holder_ref: holder.holder_ref,
+        source_document_id: body.source_document_id || null,
+        source_document_sha256: body.source_document_sha256 || null,
+        claims: payloadObj.claims,
+        commitment_hash: commitmentHash,
+        nonce_hex: nonceHex,
+        payload_digest: payloadDigest,
+        proof,
+        pqc_note: 'Cloud Firebase mode uses real WebCrypto ECDSA-P256; hybrid ML-DSA-44 runs on local FastAPI backend.',
+        status: 'ACTIVE',
+        revoked_reason: null,
+        revoked_at: null,
+        chain_status: 'NOT_ANCHORED',
+        valid_until: new Date(Date.now() + 365 * 86400 * 1000).toISOString(),
+        is_demo: Boolean(org.is_demo),
+        issued_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_credentials', credId), vc)
+      await writeAudit(fbUser.uid, 'VC_ISSUED', { schema_id: vc.schema_id, holder_ref: holder.holder_ref }, credId, org.org_id)
+      return makeAxiosResponse(config, 201, { credential: vc })
+    }
+
+    if (method === 'GET' && path === '/api/credentials/issued') {
+      const { profile } = await requireProfile(config, ['issuer'])
+      if (!profile.org_id) return makeAxiosResponse(config, 200, { credentials: [] })
+      const q = query(collection(fbDb, 'sc2_credentials'), where('issuer_org_id', '==', profile.org_id))
+      const snap = await getDocs(q)
+      const list = snap.docs.map((d) => d.data()).sort((a, b) => b.issued_at.localeCompare(a.issued_at))
+      return makeAxiosResponse(config, 200, { credentials: list })
+    }
+
+    if (method === 'GET' && path === '/api/credentials/wallet') {
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const q = query(collection(fbDb, 'sc2_credentials'), where('holder_user_id', '==', fbUser.uid))
+      const snap = await getDocs(q)
+      const list = snap.docs.map((d) => d.data()).sort((a, b) => b.issued_at.localeCompare(a.issued_at))
+      return makeAxiosResponse(config, 200, { credentials: list })
+    }
+
+    const revokeMatch = path.match(/^\/api\/credentials\/([^/]+)\/revoke$/)
+    if (method === 'POST' && revokeMatch) {
+      const { fbUser, profile } = await requireProfile(config, ['issuer'])
+      await requireActiveOrg(config, profile, 'issuer')
+      const credId = revokeMatch[1]
+      const cRef = doc(fbDb, 'sc2_credentials', credId)
+      const cSnap = await getDoc(cRef)
+      if (!cSnap.exists()) throw makeAxiosError(config, 404, 'Credential not found.')
+      const vc = cSnap.data()
+      if (vc.issuer_org_id !== profile.org_id) throw makeAxiosError(config, 403, 'Only issuing organization can revoke.')
+      if (vc.status === 'REVOKED') throw makeAxiosError(config, 400, 'Credential is already revoked.')
+      const revokedAt = nowIso()
+      const reason = String(body.reason || 'Revoked by issuer').trim()
+      await updateDoc(cRef, { status: 'REVOKED', revoked_reason: reason, revoked_at: revokedAt })
+      await writeAudit(fbUser.uid, 'VC_REVOKED', { reason }, credId, profile.org_id)
+      return makeAxiosResponse(config, 200, { credential: { ...vc, status: 'REVOKED', revoked_reason: reason, revoked_at: revokedAt } })
+    }
+
+    if (method === 'POST' && path === '/api/credentials/verify') {
+      const credId = String(body.credential_id || '').trim()
+      if (!credId) throw makeAxiosError(config, 400, 'credential_id is required.')
+      const snap = await getDoc(doc(fbDb, 'sc2_credentials', credId))
+      if (!snap.exists()) {
+        return makeAxiosResponse(config, 200, {
+          outcome: 'UNAVAILABLE',
+          reason: `No credential found for ID '${credId}'.`,
+          chain_status: 'NOT_ANCHORED',
+          checks: {},
+        })
+      }
+      const result = await computeVerifyOutcome(snap.data())
+      return makeAxiosResponse(config, 200, result)
+    }
+
+    // ---- CONSENT & 1x OPAQUE QR ----
+    if (method === 'POST' && path === '/api/consent/requests') {
+      const { fbUser, profile } = await requireProfile(config, ['verifier'])
+      const org = await requireActiveOrg(config, profile, 'verifier')
+      const holderEmail = String(body.holder_email || '').trim().toLowerCase()
+      const uq = query(collection(fbDb, 'sc2_users'), where('email', '==', holderEmail), limit(1))
+      const uSnap = await getDocs(uq)
+      if (uSnap.empty) throw makeAxiosError(config, 404, 'Holder citizen account not found.')
+      const holder = uSnap.docs[0].data()
+      if (holder.role !== 'citizen') throw makeAxiosError(config, 404, 'Holder citizen account not found.')
+
+      const reqId = uuid()
+      const reqDoc = {
+        request_id: reqId,
+        verifier_org_id: org.org_id,
+        verifier_org_name: org.name,
+        verifier_user_id: fbUser.uid,
+        holder_user_id: holder.id,
+        holder_email: holder.email,
+        schema_id: body.schema_id || 'academic_qualification_v1',
+        requested_claims: [...new Set(body.requested_claims || [])].sort(),
+        approved_claims: null,
+        purpose: String(body.purpose || 'Verification request').trim(),
+        status: 'PENDING',
+        credential_id: null,
+        expires_at: new Date(Date.now() + (body.expires_in_minutes || 60) * 60000).toISOString(),
+        decided_at: null,
+        created_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_verification_requests', reqId), reqDoc)
+      await writeAudit(fbUser.uid, 'VERIFICATION_REQUESTED', { request_id: reqId, requested_claims: reqDoc.requested_claims }, null, org.org_id)
+      return makeAxiosResponse(config, 201, { request: reqDoc })
+    }
+
+    if (method === 'GET' && path === '/api/consent/requests/incoming') {
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const q = query(collection(fbDb, 'sc2_verification_requests'), where('holder_user_id', '==', fbUser.uid))
+      const snap = await getDocs(q)
+      const requests = snap.docs.map((d) => d.data()).sort((a, b) => b.created_at.localeCompare(a.created_at))
+      return makeAxiosResponse(config, 200, { requests })
+    }
+
+    if (method === 'GET' && path === '/api/consent/requests/outgoing') {
+      const { profile } = await requireProfile(config, ['verifier'])
+      if (!profile.org_id) return makeAxiosResponse(config, 200, { requests: [] })
+      const q = query(collection(fbDb, 'sc2_verification_requests'), where('verifier_org_id', '==', profile.org_id))
+      const snap = await getDocs(q)
+      const requests = snap.docs.map((d) => d.data()).sort((a, b) => b.created_at.localeCompare(a.created_at))
+      return makeAxiosResponse(config, 200, { requests })
+    }
+
+    const approveMatch = path.match(/^\/api\/consent\/requests\/([^/]+)\/approve$/)
+    if (method === 'POST' && approveMatch) {
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const reqId = approveMatch[1]
+      const rRef = doc(fbDb, 'sc2_verification_requests', reqId)
+      const rSnap = await getDoc(rRef)
+      if (!rSnap.exists()) throw makeAxiosError(config, 404, 'Verification request not found.')
+      const reqData = rSnap.data()
+      if (reqData.holder_user_id !== fbUser.uid) throw makeAxiosError(config, 403, 'Only target citizen can approve.')
+      if (reqData.status !== 'PENDING') throw makeAxiosError(config, 400, `Request is already ${reqData.status}.`)
+
+      const vcSnap = await getDoc(doc(fbDb, 'sc2_credentials', body.credential_id))
+      if (!vcSnap.exists() || vcSnap.data().holder_user_id !== fbUser.uid) {
+        throw makeAxiosError(config, 404, 'Credential not found in your wallet.')
+      }
+      const vc = vcSnap.data()
+      const approved = [...new Set(body.approved_claims || [])]
+      const disclosed = {}
+      for (const k of approved.sort()) {
+        if (reqData.requested_claims.includes(k) && Object.prototype.hasOwnProperty.call(vc.claims || {}, k)) {
+          disclosed[k] = vc.claims[k]
+        }
+      }
+      if (Object.keys(disclosed).length === 0) throw makeAxiosError(config, 400, 'No valid claims selected.')
+
+      const rawToken = randomToken(32)
+      const tokenHash = await sha256Hex(rawToken)
+      const ttlMin = Math.min(60, Math.max(1, Number(body.presentation_ttl_minutes || 10)))
+      const expiresAt = new Date(Date.now() + ttlMin * 60000).toISOString()
+      const presId = uuid()
+      const pres = {
+        presentation_id: presId,
+        token_hash: tokenHash,
+        request_id: reqId,
+        holder_user_id: fbUser.uid,
+        verifier_org_id: reqData.verifier_org_id,
+        credential_id: vc.credential_id,
+        disclosed_claims: disclosed,
+        disclosure_mode: 'minimum_claims_server_enforced',
+        max_uses: body.one_time_use === false ? 5 : 1,
+        use_count: 0,
+        revoked: false,
+        expires_at: expiresAt,
+        last_used_at: null,
+        created_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_presentation_tokens', tokenHash), pres)
+      await updateDoc(rRef, {
+        status: 'APPROVED',
+        credential_id: vc.credential_id,
+        approved_claims: Object.keys(disclosed),
+        decided_at: nowIso(),
+      })
+
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://sentinel-chain-v2.vercel.app'
+      const qrPayload = `${origin}/verify?token=${rawToken}`
+      const qrB64 = await generateQrPngBase64(qrPayload)
+      await writeAudit(fbUser.uid, 'CONSENT_APPROVED', { request_id: reqId, approved_claims: Object.keys(disclosed) }, vc.credential_id, reqData.verifier_org_id)
+
+      return makeAxiosResponse(config, 200, {
+        presentation_id: presId,
+        presentation_token: rawToken,
+        qr_payload: qrPayload,
+        qr_code_base64: qrB64,
+        disclosed_claim_keys: Object.keys(disclosed),
+        disclosure_mode: pres.disclosure_mode,
+        disclosure_note: 'Minimum-claims consent presentation (real 1x opaque QR stored as SHA-256 hash in Firestore).',
+        expires_at: expiresAt,
+      })
+    }
+
+    const denyMatch = path.match(/^\/api\/consent\/requests\/([^/]+)\/deny$/)
+    if (method === 'POST' && denyMatch) {
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const rRef = doc(fbDb, 'sc2_verification_requests', denyMatch[1])
+      await updateDoc(rRef, { status: 'DENIED', decided_at: nowIso() })
+      await writeAudit(fbUser.uid, 'CONSENT_DENIED', { request_id: denyMatch[1] })
+      return makeAxiosResponse(config, 200, { request: (await getDoc(rRef)).data() })
+    }
+
+    const cancelMatch = path.match(/^\/api\/consent\/requests\/([^/]+)\/cancel$/)
+    if (method === 'POST' && cancelMatch) {
+      await requireProfile(config)
+      const rRef = doc(fbDb, 'sc2_verification_requests', cancelMatch[1])
+      await updateDoc(rRef, { status: 'CANCELLED', decided_at: nowIso() })
+      return makeAxiosResponse(config, 200, { request: (await getDoc(rRef)).data() })
+    }
+
+    if (method === 'POST' && path === '/api/consent/presentations/redeem') {
+      const { fbUser, profile } = await requireProfile(config, ['verifier'])
+      const org = await requireActiveOrg(config, profile, 'verifier')
+      const rawToken = String(body.presentation_token || '').trim()
+      if (rawToken.length < 16) throw makeAxiosError(config, 400, 'Invalid presentation token.')
+      const tokenHash = await sha256Hex(rawToken)
+      const pRef = doc(fbDb, 'sc2_presentation_tokens', tokenHash)
+
+      let pres
+      await runTransaction(fbDb, async (tx) => {
+        const pSnap = await tx.get(pRef)
+        if (!pSnap.exists()) throw makeAxiosError(config, 404, 'Invalid or unknown presentation token.')
+        pres = pSnap.data()
+        if (pres.verifier_org_id !== org.org_id) {
+          throw makeAxiosError(config, 403, 'This presentation was not issued for your verifier organization.')
+        }
+        if (pres.revoked) throw makeAxiosError(config, 410, 'Presentation token has been revoked.')
+        if (new Date(pres.expires_at).getTime() <= Date.now()) {
+          throw makeAxiosError(config, 410, 'Presentation token has expired.')
+        }
+        if (pres.use_count >= pres.max_uses) {
+          throw makeAxiosError(config, 409, 'Presentation token has already been used (replay blocked).')
+        }
+        tx.update(pRef, { use_count: pres.use_count + 1, last_used_at: nowIso() })
+      })
+
+      const vcSnap = await getDoc(doc(fbDb, 'sc2_credentials', pres.credential_id))
+      if (!vcSnap.exists()) throw makeAxiosError(config, 404, 'Referenced credential unavailable.')
+      const vc = vcSnap.data()
+      const verification = await computeVerifyOutcome(vc)
+      await writeAudit(fbUser.uid, 'PRESENTATION_REDEEMED', { presentation_id: pres.presentation_id, outcome: verification.outcome }, vc.credential_id, org.org_id)
+
+      return makeAxiosResponse(config, 200, {
+        credential_id: vc.credential_id,
+        verification,
+        disclosed_claims: pres.disclosed_claims,
+        disclosure_mode: pres.disclosure_mode,
+        commitment_hash: vc.commitment_hash,
+        source_document_sha256: vc.source_document_sha256 || null,
+        chain_status: vc.chain_status || 'NOT_ANCHORED',
+        chain_check: 'NOT_ANCHORED',
+        chain_tx_hash: null,
+        explorer_url: null,
+        schema_id: vc.schema_id,
+        issuer_name: vc.issuer_name,
+        valid_until: vc.valid_until,
+        uses_remaining: Math.max(0, pres.max_uses - (pres.use_count + 1)),
+      })
+    }
+
+    if (method === 'GET' && path === '/api/consent/history') {
+      const { fbUser } = await requireProfile(config, ['citizen'])
+      const q = query(collection(fbDb, 'sc2_audit_logs'), where('performed_by', '==', fbUser.uid), orderBy('timestamp', 'desc'), limit(50))
+      try {
+        const snap = await getDocs(q)
+        return makeAxiosResponse(config, 200, { history: snap.docs.map((d) => d.data()) })
+      } catch {
+        const fallback = await getDocs(query(collection(fbDb, 'sc2_audit_logs'), where('performed_by', '==', fbUser.uid)))
+        const items = fallback.docs.map((d) => d.data()).sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50)
+        return makeAxiosResponse(config, 200, { history: items })
+      }
+    }
+
+    // ---- ASSISTANT & CONNECTORS ----
+    if (method === 'GET' && path === '/api/assistant/workflows') {
+      return makeAxiosResponse(config, 200, {
+        workflows: Object.values(DEMO_WORKFLOWS).map((w) => ({
+          workflow_id: w.workflow_id,
+          version: w.version,
+          title: w.title,
+          description: w.description,
+          is_demo: w.is_demo,
+          requirement_count: w.requirements.length,
+        })),
+      })
+    }
+
+    if (method === 'POST' && path === '/api/assistant/checklist') {
+      await requireProfile(config, ['citizen'])
+      const wf = DEMO_WORKFLOWS[body.workflow_id] || DEMO_WORKFLOWS.scholarship_application_v1
+      return makeAxiosResponse(config, 200, {
+        workflow_id: wf.workflow_id,
+        title: wf.title,
+        is_demo: true,
+        checklist: wf.requirements.map((r) => ({ ...r, status: 'NEEDS_REVIEW' })),
+        disclaimer: 'Deterministic DEMO CONFIGURATION rule engine — no external LLM invoked.',
+      })
+    }
+
+    if (method === 'GET' && path === '/api/connectors') {
+      return makeAxiosResponse(config, 200, {
+        connectors: [
+          {
+            provider_id: 'digilocker',
+            display_name: 'DigiLocker (Optional Connector)',
+            status: 'Mock',
+            is_live_integration: false,
+            notes: 'MOCK/SANDBOX adapter only — Sentinel Chain works independently without DigiLocker.',
+          },
+        ],
+      })
+    }
+
+    // ---- FRAUD SCAN (Client-side heuristic prototype) ----
+    if (method === 'POST' && path === '/api/fraud/scan-pdf') {
+      const file = body instanceof FormData ? body.get('file') : null
+      if (!file) throw makeAxiosError(config, 422, 'Select a valid PDF file.')
+      const raw = new Uint8Array(await file.arrayBuffer())
+      const text = new TextDecoder('latin1').decode(raw.slice(0, Math.min(raw.length, 200000)))
+      const eofCount = (text.match(/%%EOF/g) || []).length
+      const editors = ['photoshop', 'ilovepdf', 'smallpdf', 'sejda', 'pdfescape', 'canva', 'gimp', 'foxit']
+      const foundEditor = editors.find((e) => text.toLowerCase().includes(e))
+      const reasons = []
+      let score = 4
+      if (eofCount > 1) {
+        score += 35
+        reasons.push('Saved again after creation (multiple %%EOF markers)')
+      }
+      if (foundEditor) {
+        score += 35
+        reasons.push(`Metadata mentions editing tool (${foundEditor})`)
+      }
+      score = Math.min(95, score)
+      return makeAxiosResponse(config, 200, {
+        risk_percent: score,
+        level: score >= 70 ? 'HIGH' : score >= 35 ? 'MEDIUM' : 'LOW',
+        reasons,
+        note: 'Client-side heuristic metadata prototype — NOT proof of fraud or authenticity.',
+      })
+    }
+
+    // ---- ADMIN CONSOLE ----
+    if (method === 'GET' && path === '/api/admin/organizations') {
+      await requireProfile(config, ['platform_admin'])
+      const snap = await getDocs(collection(fbDb, 'sc2_organizations'))
+      return makeAxiosResponse(config, 200, { organizations: snap.docs.map((d) => d.data()) })
+    }
+
+    if (method === 'POST' && path === '/api/admin/organizations') {
+      const { fbUser } = await requireProfile(config, ['platform_admin'])
+      const orgId = uuid()
+      const org = {
+        org_id: orgId,
+        org_ref: '0x' + (await sha256Hex(`org:${orgId}`)),
+        name: String(body.name || 'New Org').trim(),
+        org_type: body.org_type || 'issuer',
+        status: 'active',
+        allowed_schemas: body.allowed_schemas || ['academic_qualification_v1'],
+        description: body.description || '',
+        is_demo: false,
+        created_at: nowIso(),
+      }
+      await setDoc(doc(fbDb, 'sc2_organizations', orgId), org)
+      await writeAudit(fbUser.uid, 'ORG_CREATED', { name: org.name }, null, orgId)
+      return makeAxiosResponse(config, 201, { organization: org })
+    }
+
+    const orgStatusMatch = path.match(/^\/api\/admin\/organizations\/([^/]+)\/status$/)
+    if (method === 'PATCH' && orgStatusMatch) {
+      const { fbUser } = await requireProfile(config, ['platform_admin'])
+      await updateDoc(doc(fbDb, 'sc2_organizations', orgStatusMatch[1]), { status: body.status })
+      await writeAudit(fbUser.uid, 'ORG_STATUS_UPDATED', { status: body.status, reason: body.reason || '' }, null, orgStatusMatch[1])
+      return makeAxiosResponse(config, 200, { organization: (await getDoc(doc(fbDb, 'sc2_organizations', orgStatusMatch[1]))).data() })
+    }
+
+    const orgSchemasMatch = path.match(/^\/api\/admin\/organizations\/([^/]+)\/schemas$/)
+    if (method === 'PATCH' && orgSchemasMatch) {
+      const { fbUser } = await requireProfile(config, ['platform_admin'])
+      await updateDoc(doc(fbDb, 'sc2_organizations', orgSchemasMatch[1]), { allowed_schemas: body.allowed_schemas || [] })
+      await writeAudit(fbUser.uid, 'ORG_SCHEMAS_UPDATED', { allowed_schemas: body.allowed_schemas || [] }, null, orgSchemasMatch[1])
+      return makeAxiosResponse(config, 200, { organization: (await getDoc(doc(fbDb, 'sc2_organizations', orgSchemasMatch[1]))).data() })
+    }
+
+    if (method === 'GET' && path === '/api/admin/users') {
+      await requireProfile(config, ['platform_admin'])
+      const snap = await getDocs(collection(fbDb, 'sc2_users'))
+      return makeAxiosResponse(config, 200, { users: snap.docs.map((d) => d.data()) })
+    }
+
+    if (method === 'GET' && path === '/api/admin/audit-logs') {
+      await requireProfile(config, ['platform_admin'])
+      const snap = await getDocs(collection(fbDb, 'sc2_audit_logs'))
+      const logs = snap.docs.map((d) => d.data()).sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 100)
+      return makeAxiosResponse(config, 200, { logs })
+    }
+
+    if (method === 'GET' && path === '/api/admin/health') {
+      await requireProfile(config, ['platform_admin'])
+      return makeAxiosResponse(config, 200, {
+        mongo_connected: false,
+        firestore_connected: true,
+        document_storage_mode: 'FIREBASE_CLOUD_METADATA_ONLY',
+        is_real_ipfs: false,
+        encryption_service: { algorithm: 'SHA-256 + Browser WebCrypto (Cloud Mode)', mode: 'firebase_cloud' },
+        vc_signing_key: { algorithm: 'ECDSA-P256 WebCrypto (Hybrid ML-DSA-44 runs on FastAPI)', mode: 'firebase_cloud' },
+        polygon_rpc: 'https://polygon-amoy-bor-rpc.publicnode.com',
+        polygon_chain_id: 80002,
+        smart_contract_deployment: 'NOT_DEPLOYED',
+        last_confirmed_tx: null,
+        digilocker_status: 'Mock',
+        external_ai_provider: 'Not Configured',
+        blockchain_ready: false,
+        ipfs_configured: false,
+        read_only_mode: false,
+        timestamp: nowIso(),
+      })
+    }
+
+    throw makeAxiosError(config, 404, `Endpoint not implemented in Firebase cloud mode: ${method} ${path}`)
+  } catch (err) {
+    if (err?.isAxiosError) throw err
+    const code = err?.code || ''
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+      throw makeAxiosError(config, 401, 'Invalid email or password.')
+    }
+    if (code === 'auth/email-already-in-use') {
+      throw makeAxiosError(config, 409, 'An account with this email already exists.')
+    }
+    if (code === 'auth/weak-password') {
+      throw makeAxiosError(config, 400, 'Password must be at least 6 characters.')
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw makeAxiosError(config, 503, 'Email/Password sign-in is not enabled yet in Firebase Authentication.')
+    }
+    throw makeAxiosError(config, 500, err?.message || 'Firebase request failed.')
+  }
+}

@@ -1,8 +1,15 @@
 import axios from 'axios'
+import { isFirebaseMode } from './firebaseClient'
+import { firebaseAxiosAdapter } from './firebaseAdapter'
 
 const baseURL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const useFirebase = isFirebaseMode()
 
-const instance = axios.create({ baseURL, timeout: 30000 })
+const instance = axios.create({
+  baseURL,
+  timeout: 30000,
+  ...(useFirebase ? { adapter: firebaseAxiosAdapter } : {}),
+})
 
 // Request interceptor to add auth token
 instance.interceptors.request.use((config) => {
@@ -11,11 +18,12 @@ instance.interceptors.request.use((config) => {
   return config
 })
 
-// Response interceptor for 401 -> redirect to login
+// Response interceptor for 401 -> redirect to login (avoid infinite redirect on /login itself)
 instance.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response && err.response.status === 401) {
+    const reqUrl = String(err.config?.url || '')
+    if (err.response && err.response.status === 401 && !reqUrl.includes('/api/auth/login') && window.location.pathname !== '/login') {
       localStorage.removeItem('token')
       window.location.href = '/login'
     }

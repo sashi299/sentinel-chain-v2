@@ -1,0 +1,917 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — SentinelChain (Firebase Spark Backend)
+// ===============================================================
+// Collection: users/{userId}
+//   - id: string (immutable, == userId)
+//   - email: string (immutable, email format, <= 255)
+//   - full_name: string (2..120)
+//   - avatar_initials: string (1..4)
+//   - role: string ('user' | 'auditor' | 'admin', immutable by non-admin)
+//   - role_title: string (<= 120)
+//   - organization: string (<= 160)
+//   - clearance: int (1..5, immutable by non-admin)
+//   - did: string (immutable, <= 220)
+//   - kyc_status: string ('Basic' | 'Verified' | 'Enhanced', immutable by non-admin)
+//   - demo_ref_id: string (<= 64)
+//   - mfa_enabled: bool
+//   - accent_color: string (<= 40)
+//   - shredded: bool
+//   - signing_public_key_jwk: string (optional, <= 2000)
+//   - created_at: timestamp (immutable)
+//
+// Collection: vaults/{vaultId}
+//   - name, classification, required_clearance (1..5), description
+//
+// Collection: policies/{policyId}
+//   - name, tier, model, min_clearance (1..5), requires_kyc (bool),
+//     enabled (bool), evaluations (int), description
+//
+// Collection: credentials/{credId}
+//   - owner_id (immutable), type, title, issuer_name, issuer_did,
+//     masked_claims (map), claims_encrypted (string|null), proof_jws (string),
+//     status ('Valid' | 'Revoked'), created_at (timestamp), revoked_at (timestamp|null)
+//
+// Collection: kyc_submissions/{subId}
+//   - user_id (immutable), user_email, user_clearance, full_name, dob, region,
+//     doc_type, doc_ref_masked, proof_file_name (string|null), proof_mime (string|null),
+//     proof_cipher_b64 (string|null), status ('Pending'|'Approved'|'Rejected'),
+//     review_note (string|null), reviewed_by (string|null),
+//     submitted_at (timestamp), reviewed_at (timestamp|null)
+//
+// Collection: assets/{assetId}
+//   - owner_id (immutable), owner_name, name, category, mime_type, size_bytes (<= 524288),
+//     content_sha256, required_clearance (1..5), status ('Encrypted'|'Deleted'),
+//     access_count (int), retention_policy, encryption_mode, e2e_salt_b64, e2e_nonce_b64,
+//     ciphertext_b64 (string|null, <= 720000), deleted_at (timestamp|null), created_at (timestamp)
+//
+// Collection: access_leases/{leaseId}
+//   - grantee_id, grantee_name, resource_id, resource_name, clearance_granted (1..5),
+//     issued_by, purpose, expires_at (timestamp), status ('Active'|'Revoked'|'Expired')
+//
+// Collection: audit_events/{eventId} (APPEND-ONLY)
+//   - height (int >= 1), module, action, actor_id, actor_name, actor_did,
+//     status, summary, prev_hash, event_hash, created_at (timestamp)
+//
+// Collection: merkle_anchors/{anchorId} (APPEND-ONLY)
+//   - from_height, to_height, merkle_root, network, tx_hash, explorer_url,
+//     signature, signer_kid, signer_public_key, anchored_at (timestamp)
+//
+// Collection: alerts/{alertId}
+//   - severity, vector, actor_id, target_resource, score, reason,
+//     status ('Active'|'Quarantined'|'Resolved'|'Dismissed'), created_at (timestamp)
+//
+// Collection: consents/{consentId}
+//   - owner_id (immutable), fiduciary_name, purpose, data_scopes (list <= 20),
+//     legal_basis, status ('Active'|'Withdrawn'), granted_at (timestamp), expires_at (timestamp|null)
+//
+// Collection: privacy_requests/{reqId}
+//   - owner_id (immutable), type ('access'|'correction'|'erasure'|'grievance'),
+//     subject, details, sla_deadline (timestamp), status ('Submitted'|'In Review'|'Completed'),
+//     resolution_note (string|null), has_receipt (bool), erasure_receipt_json (map|null),
+//     receipt_signature (string|null), receipt_signer_public_key (string|null), created_at (timestamp)
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- Helpers ----
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isAdmin() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && currentUserDoc().role == 'admin';
+    }
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+    function validOptStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+    function isValidEmail(email) {
+      return email is string && email.size() <= 255
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // ---- Domain Validators ----
+    function isValidUser(data, userId) {
+      let allowed = [
+        'id','email','full_name','avatar_initials','role','role_title','organization',
+        'clearance','did','kyc_status','demo_ref_id','mfa_enabled','accent_color',
+        'shredded','signing_public_key_jwk','created_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['id','email','full_name','role','clearance','did','kyc_status','shredded','created_at'])
+        && data.id == userId
+        && isValidEmail(data.email)
+        && validStr(data.full_name, 2, 120)
+        && data.role in ['user','auditor','admin']
+        && data.clearance is int && data.clearance >= 1 && data.clearance <= 5
+        && validStr(data.did, 5, 220)
+        && data.kyc_status in ['Basic','Verified','Enhanced']
+        && data.shredded is bool
+        && data.created_at is timestamp
+        && validOptStr(data, 'signing_public_key_jwk', 2000)
+        && validOptStr(data, 'role_title', 120)
+        && validOptStr(data, 'organization', 160);
+    }
+
+    function isValidCredential(data) {
+      let allowed = [
+        'owner_id','type','title','issuer_name','issuer_did','masked_claims',
+        'claims_encrypted','proof_jws','status','created_at','revoked_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['owner_id','type','title','issuer_name','issuer_did','masked_claims','proof_jws','status','created_at'])
+        && validStr(data.owner_id, 1, 128)
+        && validStr(data.type, 2, 80)
+        && validStr(data.title, 2, 160)
+        && validStr(data.issuer_name, 2, 160)
+        && validStr(data.issuer_did, 5, 220)
+        && data.masked_claims is map && data.masked_claims.size() <= 30
+        && validOptStr(data, 'claims_encrypted', 20000)
+        && validStr(data.proof_jws, 10, 10000)
+        && data.status in ['Valid','Revoked']
+        && data.created_at is timestamp;
+    }
+
+    function isValidKyc(data) {
+      let allowed = [
+        'user_id','user_email','user_clearance','full_name','dob','region','doc_type',
+        'doc_ref_masked','proof_file_name','proof_mime','proof_cipher_b64','status',
+        'review_note','reviewed_by','submitted_at','reviewed_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['user_id','full_name','dob','region','doc_type','doc_ref_masked','status','submitted_at'])
+        && validStr(data.user_id, 1, 128)
+        && validStr(data.full_name, 2, 120)
+        && validStr(data.dob, 4, 32)
+        && validStr(data.region, 2, 120)
+        && validStr(data.doc_type, 2, 80)
+        && validStr(data.doc_ref_masked, 2, 80)
+        && validOptStr(data, 'proof_file_name', 255)
+        && validOptStr(data, 'proof_mime', 120)
+        && validOptStr(data, 'proof_cipher_b64', 720000)
+        && data.status in ['Pending','Approved','Rejected']
+        && validOptStr(data, 'review_note', 500)
+        && data.submitted_at is timestamp;
+    }
+
+    function isValidAsset(data) {
+      let allowed = [
+        'owner_id','owner_name','name','category','mime_type','size_bytes',
+        'content_sha256','required_clearance','status','access_count','retention_policy',
+        'encryption_mode','e2e_salt_b64','e2e_nonce_b64','ciphertext_b64',
+        'deleted_at','created_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['owner_id','owner_name','name','category','mime_type','size_bytes','content_sha256','required_clearance','status','created_at'])
+        && validStr(data.owner_id, 1, 128)
+        && validStr(data.owner_name, 1, 120)
+        && validStr(data.name, 1, 255)
+        && validStr(data.category, 1, 80)
+        && validStr(data.mime_type, 1, 120)
+        && data.size_bytes is int && data.size_bytes >= 0 && data.size_bytes <= 524288
+        && validStr(data.content_sha256, 32, 128)
+        && data.required_clearance is int && data.required_clearance >= 1 && data.required_clearance <= 5
+        && data.status in ['Encrypted','Deleted']
+        && validOptStr(data, 'e2e_salt_b64', 128)
+        && validOptStr(data, 'e2e_nonce_b64', 128)
+        && validOptStr(data, 'ciphertext_b64', 720000)
+        && data.created_at is timestamp;
+    }
+
+    function isValidAuditEvent(data) {
+      let allowed = [
+        'height','module','action','actor_id','actor_name','actor_did',
+        'status','summary','prev_hash','event_hash','created_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(allowed)
+        && data.height is int && data.height >= 1
+        && validStr(data.module, 1, 40)
+        && validStr(data.action, 1, 80)
+        && data.actor_id == request.auth.uid
+        && validStr(data.actor_name, 1, 160)
+        && validStr(data.actor_did, 1, 220)
+        && validStr(data.status, 1, 32)
+        && validStr(data.summary, 1, 600)
+        && validStr(data.prev_hash, 64, 70)
+        && validStr(data.event_hash, 64, 70)
+        && data.created_at is timestamp;
+    }
+
+    function isValidConsent(data) {
+      let allowed = [
+        'owner_id','fiduciary_name','purpose','data_scopes','legal_basis',
+        'status','granted_at','expires_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['owner_id','fiduciary_name','purpose','data_scopes','legal_basis','status','granted_at'])
+        && validStr(data.owner_id, 1, 128)
+        && validStr(data.fiduciary_name, 2, 160)
+        && validStr(data.purpose, 2, 400)
+        && data.data_scopes is list && data.data_scopes.size() <= 20
+        && data.status in ['Active','Withdrawn']
+        && data.granted_at is timestamp;
+    }
+
+    function isValidPrivacyRequest(data) {
+      let allowed = [
+        'owner_id','type','subject','details','sla_deadline','status',
+        'resolution_note','has_receipt','erasure_receipt_json','receipt_signature',
+        'receipt_signer_public_key','created_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['owner_id','type','subject','status','sla_deadline','created_at'])
+        && validStr(data.owner_id, 1, 128)
+        && data.type in ['access','correction','erasure','grievance']
+        && validStr(data.subject, 2, 180)
+        && validOptStr(data, 'details', 2000)
+        && data.status in ['Submitted','In Review','Completed']
+        && validOptStr(data, 'resolution_note', 1000)
+        && data.created_at is timestamp;
+    }
+
+    function isValidAlert(data) {
+      let allowed = ['severity','vector','actor_id','target_resource','score','reason','status','created_at'];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(allowed)
+        && data.severity in ['Critical','High','Medium','Low']
+        && validStr(data.vector, 2, 80)
+        && validStr(data.target_resource, 1, 180)
+        && data.score is int && data.score >= 0 && data.score <= 100
+        && validStr(data.reason, 1, 500)
+        && data.status in ['Active','Quarantined','Resolved','Dismissed']
+        && data.created_at is timestamp;
+    }
+
+    // ---- Collection Rules ----
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && isValidUser(request.resource.data, userId)
+        && request.resource.data.role == 'user'
+        && request.resource.data.clearance == 1
+        && request.resource.data.kyc_status == 'Basic';
+      allow update: if isValidUser(request.resource.data, userId) && (
+        isAdmin() || (
+          isOwner(userId)
+          && areImmutableFieldsUnchanged(['id','email','role','clearance','kyc_status','did','created_at'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /vaults/{vaultId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /policies/{policyId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAdmin() && request.resource.data.enabled is bool;
+      allow delete: if isAdmin();
+    }
+
+    match /access_leases/{leaseId} {
+      allow read: if isAuthenticated() && (resource.data.grantee_id == request.auth.uid || isAdmin());
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /credentials/{credId} {
+      allow read: if isAuthenticated() && (resource.data.owner_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+        && isValidCredential(request.resource.data)
+        && request.resource.data.owner_id == request.auth.uid
+        && request.resource.data.status == 'Valid';
+      allow update: if isAuthenticated()
+        && isValidCredential(request.resource.data)
+        && (resource.data.owner_id == request.auth.uid || isAdmin())
+        && areImmutableFieldsUnchanged(['owner_id','type','title','issuer_name','issuer_did','proof_jws','created_at'])
+        && resource.data.status == 'Valid'
+        && request.resource.data.status == 'Revoked';
+      allow delete: if false;
+    }
+
+    match /kyc_submissions/{subId} {
+      allow read: if isAuthenticated() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+        && isValidKyc(request.resource.data)
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.status == 'Pending';
+      allow update: if isAdmin()
+        && isValidKyc(request.resource.data)
+        && areImmutableFieldsUnchanged(['user_id','submitted_at']);
+      allow delete: if false;
+    }
+
+    match /assets/{assetId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && isValidAsset(request.resource.data)
+        && request.resource.data.owner_id == request.auth.uid
+        && request.resource.data.status == 'Encrypted';
+      allow update: if isAuthenticated()
+        && isValidAsset(request.resource.data)
+        && areImmutableFieldsUnchanged(['owner_id','content_sha256','created_at'])
+        && (
+          resource.data.owner_id == request.auth.uid
+          || isAdmin()
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['access_count'])
+        );
+      allow delete: if false;
+    }
+
+    match /audit_events/{eventId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidAuditEvent(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /merkle_anchors/{anchorId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    match /alerts/{alertId} {
+      allow read: if isAuthenticated() && (resource.data.actor_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && isValidAlert(request.resource.data) && request.resource.data.actor_id == request.auth.uid;
+      allow update: if isAdmin() && isValidAlert(request.resource.data) && areImmutableFieldsUnchanged(['actor_id','created_at']);
+      allow delete: if false;
+    }
+
+    match /consents/{consentId} {
+      allow read: if isAuthenticated() && (resource.data.owner_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+        && isValidConsent(request.resource.data)
+        && request.resource.data.owner_id == request.auth.uid
+        && request.resource.data.status == 'Active';
+      allow update: if isAuthenticated()
+        && isValidConsent(request.resource.data)
+        && (resource.data.owner_id == request.auth.uid || isAdmin())
+        && areImmutableFieldsUnchanged(['owner_id','fiduciary_name','purpose','data_scopes','legal_basis','granted_at'])
+        && resource.data.status == 'Active'
+        && request.resource.data.status == 'Withdrawn';
+      allow delete: if false;
+    }
+
+    match /privacy_requests/{reqId} {
+      allow read: if isAuthenticated() && (resource.data.owner_id == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+        && isValidPrivacyRequest(request.resource.data)
+        && request.resource.data.owner_id == request.auth.uid
+        && request.resource.data.status == 'Submitted';
+      allow update: if isAdmin()
+        && isValidPrivacyRequest(request.resource.data)
+        && areImmutableFieldsUnchanged(['owner_id','type','subject','created_at']);
+      allow delete: if false;
+    }
+
+    // ---- SentinelChain v2 (sc2_*) Data Model Summary ----
+    // Collection: sc2_users/{uid}
+    //   - id (immutable, == uid), name (1..120), email (immutable, email format <= 255),
+    //     role ('citizen'|'issuer'|'verifier'|'platform_admin', immutable by non-admin),
+    //     canonical_role (immutable by non-admin), org_id (string|null, immutable by non-admin),
+    //     institution_name (opt), holder_ref (opt), wallet_address (opt),
+    //     is_active (bool, immutable by non-admin), is_demo (opt bool),
+    //     created_at (ISO string, immutable by non-admin), updated_at (opt ISO string)
+    // Collection: sc2_organizations/{orgId}
+    //   - org_id (immutable, == orgId), name (1..160), org_type ('issuer'|'verifier'|'authority'),
+    //     status ('pending'|'active'|'suspended'), allowed_schemas (list <= 50),
+    //     org_ref/description/contact_email/wallet_address/key_id/public_key_pem/
+    //     pqc_public_key_b64/pqc_algorithm (opt), is_demo (opt bool),
+    //     created_at (opt ISO string, immutable), updated_at (opt ISO string)
+    // Collection: sc2_schemas/{schemaId}
+    //   - schema_id (1..128), version (opt), schema_ref (opt), title/name (opt),
+    //     description (opt), required_claims/required_fields/optional_fields (opt list <= 50),
+    //     properties/field_types (opt map <= 100), is_active/is_demo (opt bool), created_at (opt ISO)
+    // Collection: sc2_documents/{docId}
+    //   - document_id (== docId), owner_user_id (immutable, == auth.uid),
+    //     size_bytes (int 0..5242880, immutable), sha256_hash (32..128, immutable),
+    //     verification_status ('UNVERIFIED_UPLOAD', immutable by owner),
+    //     title/document_type/filename/original_filename/storage_filename/content_type/mime_type,
+    //     encryption_mode, ciphertext_b64 (opt <= 720000), extracted_fields (opt map),
+    //     reviewed_fields/human_reviewed_fields (opt map), is_deleted (opt bool),
+    //     created_at (opt ISO, immutable), updated_at/deleted_at (opt ISO)
+    // Collection: sc2_credentials/{credentialId}
+    //   - credential_id (== credentialId), issuer_org_id (immutable), holder_user_id (immutable),
+    //     status ('ACTIVE'|'REVOKED'; ACTIVE -> REVOKED only), revoked_reason/revoked_at,
+    //     claims/proof/credential_json (opt maps), commitment_hash/nonce_hex/payload_digest (opt),
+    //     chain_*, valid_from/valid_until/issued_at/created_at (opt ISO), is_demo (opt bool)
+    // Collection: sc2_verification_requests/{requestId}
+    //   - request_id (== requestId), verifier_org_id (immutable), holder_user_id (immutable),
+    //     schema_id, requested_claims (list <= 50), approved_claims (opt list <= 50),
+    //     purpose (<= 500), status ('PENDING'|'APPROVED'|'DENIED'|'CANCELLED'|'EXPIRED'),
+    //     credential_id (opt), expires_at/decided_at/created_at/updated_at (opt ISO)
+    // Collection: sc2_presentation_tokens/{tokenHash}
+    //   - token_hash (immutable, == tokenHash), request_id, holder_user_id (immutable),
+    //     verifier_org_id (immutable), credential_id, disclosed_claims (map <= 50),
+    //     disclosure_mode ('minimum_claims_server_enforced'), max_uses (1 or 5),
+    //     use_count (int 0..max_uses; +1 atomic redeem only), revoked (opt bool),
+    //     expires_at/last_used_at/created_at (opt ISO)
+    // Collection: sc2_audit_logs/{logId} (APPEND-ONLY)
+    //   - performed_by (== auth.uid), action (1..120), certificate_id/credential_id/org_id (opt),
+    //     metadata (opt map <= 40), timestamp (opt ISO string)
+
+    // ---- SentinelChain v2 (sc2_*) Helper Functions ----
+    function sc2UserDoc() {
+      return get(/databases/$(database)/documents/sc2_users/$(request.auth.uid)).data;
+    }
+    function sc2HasUser() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/sc2_users/$(request.auth.uid));
+    }
+    function sc2IsAdmin() {
+      return isAuthenticated()
+        && (
+          request.auth.uid == 'ZCjwZrZQ4qeLwPRu0Oq3JrGFv2i1'
+          || (sc2HasUser() && sc2UserDoc().role == 'platform_admin')
+        );
+    }
+    function sc2IsActiveIssuer() {
+      return sc2HasUser()
+        && sc2UserDoc().role == 'issuer'
+        && (!('is_active' in sc2UserDoc()) || sc2UserDoc().is_active == true)
+        && sc2UserDoc().org_id is string
+        && exists(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id))
+        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.status == 'active'
+        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.org_type in ['issuer', 'authority'];
+    }
+    function sc2IsActiveVerifier() {
+      return sc2HasUser()
+        && sc2UserDoc().role == 'verifier'
+        && (!('is_active' in sc2UserDoc()) || sc2UserDoc().is_active == true)
+        && sc2UserDoc().org_id is string
+        && exists(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id))
+        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.status == 'active'
+        && get(/databases/$(database)/documents/sc2_organizations/$(sc2UserDoc().org_id)).data.org_type in ['verifier', 'authority'];
+    }
+    function sc2ValidOptBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+    function sc2ValidOptList(data, field, maxSize) {
+      return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxSize);
+    }
+    function sc2ValidOptMap(data, field, maxSize) {
+      return !(field in data) || data[field] == null || (data[field] is map && data[field].size() <= maxSize);
+    }
+    function sc2ValidIsoDate(val) {
+      return val is string
+        && val.size() >= 10
+        && val.size() <= 40
+        && val.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+    function sc2ValidOptIsoDate(data, field) {
+      return !(field in data) || data[field] == null || sc2ValidIsoDate(data[field]);
+    }
+    function sc2ValidSignupOrgLink(data) {
+      return !('org_id' in data)
+        || data.org_id == null
+        || (
+          data.role in ['issuer', 'verifier']
+          && data.org_id is string
+          && data.org_id.size() >= 1
+          && data.org_id.size() <= 128
+          && exists(/databases/$(database)/documents/sc2_organizations/$(data.org_id))
+          && get(/databases/$(database)/documents/sc2_organizations/$(data.org_id)).data.status == 'pending'
+          && get(/databases/$(database)/documents/sc2_organizations/$(data.org_id)).data.org_type == data.role
+        );
+    }
+
+    // ---- SentinelChain v2 (sc2_*) Domain Validators ----
+    function isValidSc2User(data, uid) {
+      let allowed = [
+        'id', 'name', 'email', 'role', 'canonical_role', 'org_id',
+        'institution_name', 'holder_ref', 'wallet_address',
+        'is_active', 'is_demo', 'created_at', 'updated_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['id', 'name', 'email', 'role'])
+        && data.id == uid
+        && validStr(data.name, 1, 120)
+        && isValidEmail(data.email)
+        && data.role in ['citizen', 'issuer', 'verifier', 'platform_admin']
+        && (!('canonical_role' in data) || data.canonical_role in ['citizen', 'issuer', 'verifier', 'platform_admin'])
+        && validOptStr(data, 'org_id', 128)
+        && validOptStr(data, 'institution_name', 160)
+        && validOptStr(data, 'holder_ref', 220)
+        && validOptStr(data, 'wallet_address', 128)
+        && sc2ValidOptBool(data, 'is_active')
+        && sc2ValidOptBool(data, 'is_demo')
+        && sc2ValidOptIsoDate(data, 'created_at')
+        && sc2ValidOptIsoDate(data, 'updated_at');
+    }
+
+    function isValidSc2Organization(data, orgId) {
+      let allowed = [
+        'org_id', 'org_ref', 'name', 'org_type', 'status', 'allowed_schemas',
+        'description', 'contact_email', 'wallet_address', 'key_id',
+        'public_key_pem', 'pqc_public_key_b64', 'pqc_algorithm',
+        'is_demo', 'created_at', 'updated_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['name', 'org_type', 'status'])
+        && (!('org_id' in data) || data.org_id == orgId)
+        && validStr(data.name, 1, 160)
+        && data.org_type in ['issuer', 'verifier', 'authority']
+        && data.status in ['pending', 'active', 'suspended']
+        && validOptStr(data, 'org_ref', 128)
+        && sc2ValidOptList(data, 'allowed_schemas', 50)
+        && validOptStr(data, 'description', 1000)
+        && validOptStr(data, 'contact_email', 255)
+        && validOptStr(data, 'wallet_address', 128)
+        && validOptStr(data, 'key_id', 128)
+        && validOptStr(data, 'public_key_pem', 8192)
+        && validOptStr(data, 'pqc_public_key_b64', 16384)
+        && validOptStr(data, 'pqc_algorithm', 80)
+        && sc2ValidOptBool(data, 'is_demo')
+        && sc2ValidOptIsoDate(data, 'created_at')
+        && sc2ValidOptIsoDate(data, 'updated_at');
+    }
+
+    function isValidSc2Schema(data, schemaId) {
+      let allowed = [
+        'schema_id', 'version', 'schema_ref', 'title', 'name', 'description',
+        'required_claims', 'required_fields', 'optional_fields',
+        'properties', 'field_types', 'is_active', 'is_demo', 'created_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['schema_id'])
+        && data.schema_id == schemaId
+        && validStr(data.schema_id, 1, 128)
+        && validOptStr(data, 'version', 40)
+        && validOptStr(data, 'schema_ref', 128)
+        && validOptStr(data, 'title', 160)
+        && validOptStr(data, 'name', 160)
+        && validOptStr(data, 'description', 1000)
+        && sc2ValidOptList(data, 'required_claims', 50)
+        && sc2ValidOptList(data, 'required_fields', 50)
+        && sc2ValidOptList(data, 'optional_fields', 50)
+        && sc2ValidOptMap(data, 'properties', 100)
+        && sc2ValidOptMap(data, 'field_types', 100)
+        && sc2ValidOptBool(data, 'is_active')
+        && sc2ValidOptBool(data, 'is_demo')
+        && sc2ValidOptIsoDate(data, 'created_at');
+    }
+
+    function isValidSc2Document(data, docId) {
+      let allowed = [
+        'document_id', 'owner_user_id', 'title', 'document_type',
+        'filename', 'original_filename', 'storage_filename',
+        'content_type', 'mime_type', 'size_bytes', 'sha256_hash',
+        'encryption_mode', 'verification_status', 'ciphertext_b64',
+        'extracted_fields', 'reviewed_fields', 'human_reviewed_fields',
+        'is_deleted', 'created_at', 'updated_at', 'deleted_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['owner_user_id', 'size_bytes', 'sha256_hash', 'verification_status'])
+        && (!('document_id' in data) || data.document_id == docId)
+        && validStr(data.owner_user_id, 1, 128)
+        && validOptStr(data, 'title', 255)
+        && validOptStr(data, 'document_type', 80)
+        && validOptStr(data, 'filename', 255)
+        && validOptStr(data, 'original_filename', 255)
+        && validOptStr(data, 'storage_filename', 255)
+        && validOptStr(data, 'content_type', 120)
+        && validOptStr(data, 'mime_type', 120)
+        && data.size_bytes is int && data.size_bytes >= 0 && data.size_bytes <= 5242880
+        && validStr(data.sha256_hash, 32, 128)
+        && validOptStr(data, 'encryption_mode', 120)
+        && validStr(data.verification_status, 1, 40)
+        && validOptStr(data, 'ciphertext_b64', 720000)
+        && sc2ValidOptMap(data, 'extracted_fields', 100)
+        && sc2ValidOptMap(data, 'reviewed_fields', 100)
+        && sc2ValidOptMap(data, 'human_reviewed_fields', 100)
+        && sc2ValidOptBool(data, 'is_deleted')
+        && sc2ValidOptIsoDate(data, 'created_at')
+        && sc2ValidOptIsoDate(data, 'updated_at')
+        && sc2ValidOptIsoDate(data, 'deleted_at');
+    }
+
+    function isValidSc2Credential(data, credentialId) {
+      let allowed = [
+        'credential_id', 'credential_ref', 'schema_id', 'schema_version', 'schema_ref',
+        'issuer_org_id', 'issuer_org_ref', 'issuer_name', 'issuer_did', 'issuer_user_id',
+        'issuer_suspended', 'holder_user_id', 'holder_email', 'holder_ref',
+        'source_document_id', 'source_document_sha256', 'claims', 'credential_json',
+        'commitment_hash', 'nonce_hex', 'payload_digest', 'payload_hash', 'proof',
+        'key_id', 'signing_mode', 'pqc_signed', 'pqc_algorithm', 'pqc_note',
+        'status', 'revoked_reason', 'revocation_reason', 'revoked_by', 'revoked_at',
+        'chain_status', 'chain_network', 'chain_tx_hash', 'contract_address', 'explorer_url',
+        'valid_from', 'valid_until', 'is_demo', 'issued_at', 'created_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['issuer_org_id', 'holder_user_id', 'status'])
+        && (!('credential_id' in data) || data.credential_id == credentialId)
+        && validOptStr(data, 'credential_ref', 128)
+        && validOptStr(data, 'schema_id', 128)
+        && validOptStr(data, 'schema_version', 40)
+        && validOptStr(data, 'schema_ref', 128)
+        && validStr(data.issuer_org_id, 1, 128)
+        && validOptStr(data, 'issuer_org_ref', 128)
+        && validOptStr(data, 'issuer_name', 160)
+        && validOptStr(data, 'issuer_did', 220)
+        && validOptStr(data, 'issuer_user_id', 128)
+        && sc2ValidOptBool(data, 'issuer_suspended')
+        && validStr(data.holder_user_id, 1, 128)
+        && validOptStr(data, 'holder_email', 255)
+        && validOptStr(data, 'holder_ref', 220)
+        && validOptStr(data, 'source_document_id', 128)
+        && validOptStr(data, 'source_document_sha256', 128)
+        && sc2ValidOptMap(data, 'claims', 50)
+        && sc2ValidOptMap(data, 'credential_json', 50)
+        && validOptStr(data, 'commitment_hash', 128)
+        && validOptStr(data, 'nonce_hex', 256)
+        && validOptStr(data, 'payload_digest', 128)
+        && validOptStr(data, 'payload_hash', 128)
+        && sc2ValidOptMap(data, 'proof', 20)
+        && validOptStr(data, 'key_id', 128)
+        && validOptStr(data, 'signing_mode', 40)
+        && sc2ValidOptBool(data, 'pqc_signed')
+        && validOptStr(data, 'pqc_algorithm', 80)
+        && validOptStr(data, 'pqc_note', 500)
+        && data.status in ['ACTIVE', 'REVOKED']
+        && validOptStr(data, 'revoked_reason', 500)
+        && validOptStr(data, 'revocation_reason', 500)
+        && validOptStr(data, 'revoked_by', 128)
+        && sc2ValidOptIsoDate(data, 'revoked_at')
+        && validOptStr(data, 'chain_status', 40)
+        && validOptStr(data, 'chain_network', 80)
+        && validOptStr(data, 'chain_tx_hash', 128)
+        && validOptStr(data, 'contract_address', 128)
+        && validOptStr(data, 'explorer_url', 500)
+        && sc2ValidOptIsoDate(data, 'valid_from')
+        && sc2ValidOptIsoDate(data, 'valid_until')
+        && sc2ValidOptBool(data, 'is_demo')
+        && sc2ValidOptIsoDate(data, 'issued_at')
+        && sc2ValidOptIsoDate(data, 'created_at');
+    }
+
+    function isValidSc2VerificationRequest(data, requestId) {
+      let allowed = [
+        'request_id', 'verifier_org_id', 'verifier_org_name', 'verifier_user_id',
+        'holder_user_id', 'holder_email', 'schema_id', 'requested_claims',
+        'approved_claims', 'purpose', 'status', 'credential_id',
+        'expires_at', 'decided_at', 'created_at', 'updated_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['verifier_org_id', 'holder_user_id', 'status'])
+        && (!('request_id' in data) || data.request_id == requestId)
+        && validStr(data.verifier_org_id, 1, 128)
+        && validOptStr(data, 'verifier_org_name', 160)
+        && validOptStr(data, 'verifier_user_id', 128)
+        && validStr(data.holder_user_id, 1, 128)
+        && validOptStr(data, 'holder_email', 255)
+        && validOptStr(data, 'schema_id', 128)
+        && sc2ValidOptList(data, 'requested_claims', 50)
+        && sc2ValidOptList(data, 'approved_claims', 50)
+        && validOptStr(data, 'purpose', 500)
+        && data.status in ['PENDING', 'APPROVED', 'DENIED', 'CANCELLED', 'EXPIRED']
+        && validOptStr(data, 'credential_id', 128)
+        && sc2ValidOptIsoDate(data, 'expires_at')
+        && sc2ValidOptIsoDate(data, 'decided_at')
+        && sc2ValidOptIsoDate(data, 'created_at')
+        && sc2ValidOptIsoDate(data, 'updated_at');
+    }
+
+    function isValidSc2PresentationToken(data, tokenHash) {
+      let allowed = [
+        'presentation_id', 'token_hash', 'request_id', 'holder_user_id',
+        'verifier_org_id', 'credential_id', 'disclosed_claims', 'disclosure_mode',
+        'max_uses', 'use_count', 'revoked', 'expires_at', 'last_used_at', 'created_at'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['token_hash', 'holder_user_id', 'verifier_org_id', 'use_count', 'max_uses'])
+        && data.token_hash == tokenHash
+        && validStr(data.token_hash, 32, 128)
+        && validOptStr(data, 'presentation_id', 128)
+        && validOptStr(data, 'request_id', 128)
+        && validStr(data.holder_user_id, 1, 128)
+        && validStr(data.verifier_org_id, 1, 128)
+        && validOptStr(data, 'credential_id', 128)
+        && sc2ValidOptMap(data, 'disclosed_claims', 50)
+        && validOptStr(data, 'disclosure_mode', 64)
+        && data.max_uses is int && data.max_uses in [1, 5]
+        && data.use_count is int && data.use_count >= 0 && data.use_count <= data.max_uses
+        && sc2ValidOptBool(data, 'revoked')
+        && sc2ValidOptIsoDate(data, 'expires_at')
+        && sc2ValidOptIsoDate(data, 'last_used_at')
+        && sc2ValidOptIsoDate(data, 'created_at');
+    }
+
+    function isValidSc2AuditLog(data) {
+      let allowed = [
+        'action', 'certificate_id', 'credential_id', 'performed_by',
+        'org_id', 'metadata', 'timestamp'
+      ];
+      return hasOnlyAllowedFields(allowed)
+        && hasRequiredFields(['action', 'performed_by'])
+        && validStr(data.action, 1, 120)
+        && validStr(data.performed_by, 1, 128)
+        && validOptStr(data, 'certificate_id', 128)
+        && validOptStr(data, 'credential_id', 128)
+        && validOptStr(data, 'org_id', 128)
+        && sc2ValidOptMap(data, 'metadata', 40)
+        && sc2ValidOptIsoDate(data, 'timestamp');
+    }
+
+    // ---- SentinelChain v2 (sc2_*) Collection Rules ----
+    match /sc2_users/{uid} {
+      allow get: if isOwner(uid) || sc2IsAdmin();
+      allow list: if sc2IsAdmin() || sc2IsActiveIssuer() || sc2IsActiveVerifier();
+      allow create: if isValidSc2User(request.resource.data, uid) && (
+        (
+          isOwner(uid)
+          && request.resource.data.role in ['citizen', 'issuer', 'verifier']
+          && (!('canonical_role' in request.resource.data) || request.resource.data.canonical_role == request.resource.data.role)
+          && sc2ValidSignupOrgLink(request.resource.data)
+        )
+        || (
+          isOwner(uid)
+          && uid == 'ZCjwZrZQ4qeLwPRu0Oq3JrGFv2i1'
+          && request.resource.data.role == 'platform_admin'
+          && request.resource.data.canonical_role == 'platform_admin'
+          && request.resource.data.id == uid
+        )
+        || sc2IsAdmin()
+      );
+      allow update: if isValidSc2User(request.resource.data, uid) && (
+        (
+          isOwner(uid)
+          && areImmutableFieldsUnchanged(['id', 'email', 'role', 'canonical_role', 'org_id', 'is_active', 'created_at'])
+        )
+        || sc2IsAdmin()
+      );
+      allow delete: if false;
+    }
+
+    match /sc2_organizations/{orgId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidSc2Organization(request.resource.data, orgId) && (
+        sc2IsAdmin()
+        || (
+          isAuthenticated()
+          && request.resource.data.status == 'pending'
+          && request.resource.data.org_type in ['issuer', 'verifier']
+        )
+      );
+      allow update: if sc2IsAdmin()
+        && isValidSc2Organization(request.resource.data, orgId)
+        && areImmutableFieldsUnchanged(['org_id', 'created_at']);
+      allow delete: if false;
+    }
+
+    match /sc2_schemas/{schemaId} {
+      allow read: if true;
+      allow create, update: if sc2IsAdmin() && isValidSc2Schema(request.resource.data, schemaId);
+      allow delete: if sc2IsAdmin();
+    }
+
+    match /sc2_documents/{docId} {
+      allow read: if isAuthenticated() && resource.data.owner_user_id == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidSc2Document(request.resource.data, docId)
+        && request.resource.data.owner_user_id == request.auth.uid
+        && request.resource.data.verification_status == 'UNVERIFIED_UPLOAD'
+        && request.resource.data.size_bytes is int
+        && request.resource.data.size_bytes <= 5242880;
+      allow update: if isAuthenticated()
+        && isValidSc2Document(request.resource.data, docId)
+        && resource.data.owner_user_id == request.auth.uid
+        && areImmutableFieldsUnchanged(['document_id', 'owner_user_id', 'sha256_hash', 'size_bytes', 'verification_status', 'created_at']);
+      allow delete: if isAuthenticated() && resource.data.owner_user_id == request.auth.uid;
+    }
+
+    match /sc2_credentials/{credentialId} {
+      allow get: if true;
+      allow list: if isAuthenticated() && (
+        resource.data.holder_user_id == request.auth.uid
+        || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.issuer_org_id == sc2UserDoc().org_id)
+        || sc2IsAdmin()
+      );
+      allow create: if sc2IsActiveIssuer()
+        && isValidSc2Credential(request.resource.data, credentialId)
+        && request.resource.data.issuer_org_id == sc2UserDoc().org_id
+        && (!('issuer_user_id' in request.resource.data) || request.resource.data.issuer_user_id == request.auth.uid)
+        && request.resource.data.status == 'ACTIVE';
+      allow update: if sc2IsActiveIssuer()
+        && isValidSc2Credential(request.resource.data, credentialId)
+        && resource.data.issuer_org_id == sc2UserDoc().org_id
+        && resource.data.status == 'ACTIVE'
+        && request.resource.data.status == 'REVOKED'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'revoked_reason', 'revoked_at']);
+      allow delete: if false;
+    }
+
+    match /sc2_verification_requests/{requestId} {
+      allow read: if isAuthenticated() && (
+        resource.data.holder_user_id == request.auth.uid
+        || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.verifier_org_id == sc2UserDoc().org_id)
+        || sc2IsAdmin()
+      );
+      allow create: if sc2IsActiveVerifier()
+        && isValidSc2VerificationRequest(request.resource.data, requestId)
+        && request.resource.data.verifier_org_id == sc2UserDoc().org_id
+        && (!('verifier_user_id' in request.resource.data) || request.resource.data.verifier_user_id == request.auth.uid)
+        && request.resource.data.status == 'PENDING';
+      allow update: if isAuthenticated()
+        && isValidSc2VerificationRequest(request.resource.data, requestId)
+        && areImmutableFieldsUnchanged([
+          'request_id', 'verifier_org_id', 'verifier_user_id', 'holder_user_id',
+          'holder_email', 'schema_id', 'requested_claims', 'purpose', 'created_at'
+        ])
+        && (
+          (
+            resource.data.holder_user_id == request.auth.uid
+            && (
+              (resource.data.status == 'PENDING' && request.resource.data.status in ['APPROVED', 'DENIED', 'CANCELLED', 'EXPIRED'])
+              || (resource.data.status == 'APPROVED' && request.resource.data.status in ['CANCELLED', 'EXPIRED'])
+            )
+          )
+          || (
+            sc2HasUser()
+            && sc2UserDoc().org_id is string
+            && resource.data.verifier_org_id == sc2UserDoc().org_id
+            && resource.data.status in ['PENDING', 'APPROVED']
+            && request.resource.data.status in ['CANCELLED', 'EXPIRED']
+            && areImmutableFieldsUnchanged(['credential_id', 'approved_claims'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /sc2_presentation_tokens/{tokenHash} {
+      allow get: if isAuthenticated() && (
+        resource.data.holder_user_id == request.auth.uid
+        || (sc2HasUser() && sc2UserDoc().org_id is string && resource.data.verifier_org_id == sc2UserDoc().org_id)
+        || sc2IsAdmin()
+      );
+      allow list: if sc2IsAdmin();
+      allow create: if isAuthenticated()
+        && isValidSc2PresentationToken(request.resource.data, tokenHash)
+        && request.resource.data.holder_user_id == request.auth.uid
+        && request.resource.data.token_hash == tokenHash
+        && request.resource.data.use_count == 0
+        && request.resource.data.max_uses in [1, 5]
+        && (!('revoked' in request.resource.data) || request.resource.data.revoked == false)
+        && (
+          !('request_id' in request.resource.data)
+          || (
+            exists(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id))
+            && get(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id)).data.holder_user_id == request.auth.uid
+            && get(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id)).data.verifier_org_id == request.resource.data.verifier_org_id
+            && get(/databases/$(database)/documents/sc2_verification_requests/$(request.resource.data.request_id)).data.status == 'PENDING'
+          )
+        )
+        && (
+          !('credential_id' in request.resource.data)
+          || (
+            exists(/databases/$(database)/documents/sc2_credentials/$(request.resource.data.credential_id))
+            && get(/databases/$(database)/documents/sc2_credentials/$(request.resource.data.credential_id)).data.holder_user_id == request.auth.uid
+          )
+        );
+      allow update: if sc2IsActiveVerifier()
+        && isValidSc2PresentationToken(request.resource.data, tokenHash)
+        && resource.data.verifier_org_id == sc2UserDoc().org_id
+        && (!('revoked' in resource.data) || resource.data.revoked == false)
+        && resource.data.use_count < resource.data.max_uses
+        && request.resource.data.use_count == resource.data.use_count + 1
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['use_count', 'last_used_at']);
+      allow delete: if false;
+    }
+
+    match /sc2_audit_logs/{logId} {
+      allow read: if sc2IsAdmin()
+        || (isAuthenticated() && resource.data.performed_by == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidSc2AuditLog(request.resource.data)
+        && request.resource.data.performed_by == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

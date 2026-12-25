@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react'
 import { authAPI } from '../services/api'
+import { isFirebaseMode } from '../services/firebaseClient'
 
 const AuthContext = createContext(null)
 
@@ -53,6 +54,9 @@ export const AuthProvider = ({ children }) => {
   }
 
   const logout = () => {
+    if (isFirebaseMode()) {
+      authAPI.post('/api/auth/logout').catch(() => {})
+    }
     localStorage.removeItem('token')
     localStorage.removeItem('demoMode')
     localStorage.removeItem('demoFormData')
