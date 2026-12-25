@@ -12,6 +12,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -368,6 +369,34 @@ async function computeVerifyOutcome(vc) {
 async function generateQrPngBase64(url) {
   const dataUrl = await QRCode.toDataURL(url, { margin: 2, width: 280 })
   return dataUrl.replace(/^data:image\/png;base64,/, '')
+}
+
+export function subscribePresentationStatus(rawToken, onChange) {
+  let cancelled = false
+  let unsub = null
+  if (!rawToken) return () => {}
+  sha256Hex(String(rawToken).trim()).then((tokenHash) => {
+    if (cancelled) return
+    unsub = onSnapshot(
+      doc(fbDb, 'sc2_presentation_tokens', tokenHash),
+      (snap) => {
+        if (!snap.exists()) return
+        const d = snap.data()
+        onChange({
+          use_count: d.use_count || 0,
+          max_uses: d.max_uses || 1,
+          used: (d.use_count || 0) >= (d.max_uses || 1),
+          last_used_at: d.last_used_at || null,
+          revoked: Boolean(d.revoked),
+        })
+      },
+      () => {}
+    )
+  })
+  return () => {
+    cancelled = true
+    if (unsub) unsub()
+  }
 }
 
 export async function firebaseAxiosAdapter(config) {

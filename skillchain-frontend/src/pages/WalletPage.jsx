@@ -14,6 +14,8 @@ import {
   createDocumentShareQR,
   getConsentHistory,
 } from '../services/sentinelService'
+import { isFirebaseMode } from '../services/firebaseClient'
+import { subscribePresentationStatus } from '../services/firebaseAdapter'
 
 export default function WalletPage() {
   const auth = useAuth()
@@ -25,6 +27,7 @@ export default function WalletPage() {
   const [error, setError] = useState('')
   const [uploading, setUploading] = useState(false)
   const [activeQR, setActiveQR] = useState(null)
+  const [qrStatus, setQrStatus] = useState(null)
   const [shareTarget, setShareTarget] = useState(null)
   const [shareClaims, setShareClaims] = useState([])
   const [shareTtl, setShareTtl] = useState(10)
@@ -55,6 +58,15 @@ export default function WalletPage() {
   }
 
   useEffect(() => { refresh() }, [])
+
+  useEffect(() => {
+    setQrStatus(null)
+    if (!activeQR?.presentation_token || !isFirebaseMode()) return undefined
+    const unsub = subscribePresentationStatus(activeQR.presentation_token, (status) => {
+      setQrStatus(status)
+    })
+    return () => unsub()
+  }, [activeQR?.presentation_token])
 
   const handleUpload = async (e) => {
     const file = e.target.files?.[0]
@@ -233,29 +245,42 @@ export default function WalletPage() {
       )}
 
       {activeQR && (
-        <div className="bg-teal-50 border border-teal-200 rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center gap-6 shadow-sm">
-          <img
-            src={`data:image/png;base64,${activeQR.qr_code_base64}`}
-            alt="Temporary verification QR code"
-            className="w-40 h-40 bg-white p-2 rounded-xl border border-teal-300 shrink-0"
-          />
+        <div className={`border rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center gap-6 shadow-sm ${qrStatus?.used ? 'bg-red-50 border-red-300' : 'bg-teal-50 border-teal-200'}`}>
+          <div className="relative w-40 h-40 shrink-0">
+            <img
+              src={`data:image/png;base64,${activeQR.qr_code_base64}`}
+              alt="Temporary verification QR code"
+              className={`w-40 h-40 bg-white p-2 rounded-xl border ${qrStatus?.used ? 'border-red-300 blur-md opacity-40' : 'border-teal-300'}`}
+            />
+            {qrStatus?.used && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center rounded-xl bg-red-950/70 text-white text-center p-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider">1× QR USED</span>
+                <span className="text-[10px] text-red-100 mt-0.5">Permanently Burned</span>
+              </div>
+            )}
+          </div>
           <div className="space-y-2.5 text-sm min-w-0 flex-1">
-            <div className="flex items-center gap-2 font-bold text-teal-900">
-              <QrCode className="w-4 h-4" /> One-Time Scannable QR Ready
+            <div className={`flex items-center gap-2 font-bold ${qrStatus?.used ? 'text-red-900' : 'text-teal-900'}`}>
+              <QrCode className="w-4 h-4" /> {qrStatus?.used ? 'QR Scanned & Permanently Burned' : 'One-Time Scannable QR Ready'}
             </div>
-            <p className="text-teal-800">
+            {qrStatus?.used && (
+              <p className="text-xs font-semibold text-red-800 bg-white/80 border border-red-200 rounded-lg px-3 py-2">
+                This QR was just scanned{qrStatus.last_used_at ? ` at ${new Date(qrStatus.last_used_at).toLocaleTimeString()}` : ''} (0 uses left). Any further scan is blocked with HTTP 409.
+              </p>
+            )}
+            <p className={qrStatus?.used ? 'text-red-800' : 'text-teal-800'}>
               Shared fields ONLY: <span className="font-semibold">{(activeQR.disclosed_claim_keys || []).join(', ')}</span>
             </p>
-            {activeQR.qr_payload && (
+            {activeQR.qr_payload && !qrStatus?.used && (
               <p className="text-xs text-teal-700 break-all">
                 Scan Link: <code className="bg-white px-1.5 py-0.5 rounded border border-teal-200">{activeQR.qr_payload}</code>
               </p>
             )}
-            <p className="text-xs text-teal-700 flex items-center gap-1">
+            <p className={`text-xs flex items-center gap-1 ${qrStatus?.used ? 'text-red-700' : 'text-teal-700'}`}>
               <Clock className="w-3.5 h-3.5" /> Expires: {new Date(activeQR.expires_at).toLocaleString()} · Single scan only (2nd scan blocked)
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {activeQR.qr_payload && (
+              {activeQR.qr_payload && !qrStatus?.used && (
                 <button
                   type="button"
                   onClick={handleCopyLink}
@@ -264,14 +289,16 @@ export default function WalletPage() {
                   <Copy className="w-3.5 h-3.5" /> {copied ? 'Copied!' : 'Copy Share Link'}
                 </button>
               )}
-              <a
-                href={`data:image/png;base64,${activeQR.qr_code_base64}`}
-                download="sentinel-1x-qr.png"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-teal-300 text-teal-900 text-xs font-semibold hover:bg-teal-100"
-              >
-                <Download className="w-3.5 h-3.5" /> Download QR PNG
-              </a>
-              <button onClick={() => setActiveQR(null)} className="px-2 py-1 text-xs font-semibold text-teal-900 underline">Dismiss</button>
+              {!qrStatus?.used && (
+                <a
+                  href={`data:image/png;base64,${activeQR.qr_code_base64}`}
+                  download="sentinel-1x-qr.png"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-teal-300 text-teal-900 text-xs font-semibold hover:bg-teal-100"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download QR PNG
+                </a>
+              )}
+              <button onClick={() => setActiveQR(null)} className={`px-2 py-1 text-xs font-semibold underline ${qrStatus?.used ? 'text-red-900' : 'text-teal-900'}`}>Dismiss</button>
             </div>
           </div>
         </div>
