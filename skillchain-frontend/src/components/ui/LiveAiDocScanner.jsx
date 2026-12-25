@@ -74,15 +74,37 @@ export default function LiveAiDocScanner({ open, onClose, onResult }) {
       }
 
       if (data.document_detected === false) {
-        setStatus('No document detected yet — hold your certificate steadily inside the box.')
+        setStatus('No document paper detected — hold ONLY the certificate/card flat (faces are ignored).')
         return
       }
 
-      // Document detected! Show snapshot, return result, stop auto-loop
-      setLastSnap(dataUrl)
-      setStatus(`Detected: ${data.document_type || 'Document'} (${data.level} risk · ${data.risk_percent}%)`)
+      if (!Array.isArray(data.document_box) || data.document_box.length !== 4) {
+        setStatus('Document edges unclear — move closer or keep the paper flat inside the frame.')
+        return
+      }
+
+      // Tightly crop ONLY the document paper region (excludes human face & background!)
+      const [ymin, xmin, ymax, xmax] = data.document_box
+      const pad = 12 // ~1.2% margin in 0..1000 space
+      const sy = Math.max(0, Math.floor(((ymin - pad) / 1000) * targetH))
+      const sx = Math.max(0, Math.floor(((xmin - pad) / 1000) * targetW))
+      const ey = Math.min(targetH, Math.ceil(((ymax + pad) / 1000) * targetH))
+      const ex = Math.min(targetW, Math.ceil(((xmax + pad) / 1000) * targetW))
+      const cw = Math.max(80, ex - sx)
+      const ch = Math.max(80, ey - sy)
+
+      const cropCanvas = document.createElement('canvas')
+      cropCanvas.width = cw
+      cropCanvas.height = ch
+      const cropCtx = cropCanvas.getContext('2d')
+      cropCtx.drawImage(c, sx, sy, cw, ch, 0, 0, cw, ch)
+      const croppedDataUrl = cropCanvas.toDataURL('image/jpeg', 0.9)
+
+      // Document detected & cropped! Show ONLY the cropped paper (no face/background)
+      setLastSnap(croppedDataUrl)
+      setStatus(`Auto-cropped ${data.paper_format || 'document'} (face excluded) — ${data.level} risk · ${data.risk_percent}%`)
       setAutoMode(false)
-      onResult(data, dataUrl)
+      onResult(data, croppedDataUrl)
     } catch (err) {
       if (!isAuto) setError(err?.message || 'Camera AI inspection failed.')
     } finally {
@@ -206,8 +228,9 @@ export default function LiveAiDocScanner({ open, onClose, onResult }) {
 
           {lastSnap && (
             <div className="flex items-center gap-3 p-2.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs">
+              <img src={lastSnap} alt="Auto-cropped document" className="w-16 h-12 object-cover rounded border border-teal-300 shrink-0" />
               <CheckCircle2 className="w-4 h-4 shrink-0 text-[#0D9488]" />
-              <span className="font-semibold">Document captured &amp; analyzed! Close or click Scan Again for another document.</span>
+              <span className="font-semibold">Document paper auto-cropped (face &amp; background removed) and analyzed!</span>
             </div>
           )}
 

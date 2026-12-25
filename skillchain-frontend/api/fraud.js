@@ -27,7 +27,7 @@ export default async function handler(req, res) {
     const prompt = [
       'You are Sentinel Chain AI Live Document & Fraud Inspector.',
       isCamera
-        ? 'This is a LIVE WEBCAM frame. First detect whether a person is holding a clear physical/screen document, certificate, ID card, marksheet, or paper in the camera frame.'
+        ? 'This is a LIVE WEBCAM frame. First detect whether a person is holding a clear physical/screen document, paper sheet, certificate, ID card, or marksheet. If ONLY a face/person/room is visible with NO document, set document_detected=false and document_box=null.'
         : 'Inspect the attached certificate/document carefully for visual tampering, inconsistent fonts/alignment, editing artifacts, missing issuer details, and extract key summary metadata.',
       'Be honest: AI inspection is advisory risk analysis, never cryptographic proof of authenticity.',
       'Score risk_percent accurately using this exact rubric (do NOT always return 15):',
@@ -37,7 +37,9 @@ export default async function handler(req, res) {
       '- 75 to 98: Strong signs of alteration, pasted/overlaid text, placeholder/fake/sample text, or missing core authority elements.',
       'Output ONLY valid JSON matching this exact schema:',
       '{',
-      '  "document_detected": boolean (true ONLY if a readable document/card/certificate is clearly visible),',
+      '  "document_detected": boolean (true ONLY if a readable document/card/certificate paper is clearly visible — NEVER true for just a face),',
+      '  "document_box": [ymin, xmin, ymax, xmax] | null (tight bounding box of ONLY the document paper/card edges, normalized 0 to 1000, EXCLUDING human face, body, and room background),',
+      '  "paper_format": string (e.g. "A4 Portrait", "A4 Landscape", "ID Card", "Certificate", "Unknown"),',
       '  "risk_percent": integer (0 to 100 — follow the rubric above strictly),',
       '  "level": "LOW" | "MEDIUM" | "HIGH",',
       '  "document_type": string (e.g. "Degree Certificate", "ID Card", "Marksheet", or "No document visible"),',
@@ -101,11 +103,21 @@ export default async function handler(req, res) {
           ? 'MEDIUM'
           : 'LOW'
 
+    let documentBox = null
+    if (Array.isArray(parsed.document_box) && parsed.document_box.length === 4) {
+      const nums = parsed.document_box.map((n) => Math.min(1000, Math.max(0, Math.round(Number(n)))))
+      if (nums.every(Number.isFinite) && nums[2] - nums[0] > 60 && nums[3] - nums[1] > 60) {
+        documentBox = nums
+      }
+    }
+
     return res.status(200).json({
       configured: true,
       external_llm_used: true,
       provider_mode: model,
-      document_detected: parsed.document_detected !== false,
+      document_detected: parsed.document_detected === true,
+      document_box: documentBox,
+      paper_format: String(parsed.paper_format || 'Document'),
       risk_percent: risk,
       level,
       document_type: String(parsed.document_type || 'Document'),

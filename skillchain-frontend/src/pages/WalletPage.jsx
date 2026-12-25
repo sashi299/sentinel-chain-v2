@@ -111,7 +111,7 @@ export default function WalletPage() {
       fd.append('title', String(aiData?.extracted_summary?.title || aiData?.document_type || filename))
       fd.append('document_type', slug)
       await uploadDocument(fd)
-      setNotice(`AI Camera scanned & encrypted "${aiData?.document_type || 'Document'}" (${aiData?.level || 'LOW'} risk · ${aiData?.risk_percent ?? 0}%). Ready to share via 1× QR!`)
+      setNotice(`AI auto-cropped ${aiData?.paper_format || 'document'} (face excluded) & encrypted "${aiData?.document_type || 'Document'}" (${aiData?.level || 'LOW'} risk · ${aiData?.risk_percent ?? 0}%). Ready to share via 1× QR!`)
       await refresh()
     } catch (err) {
       setError(err.response?.data?.error?.message || err.response?.data?.detail || 'AI camera upload failed')
