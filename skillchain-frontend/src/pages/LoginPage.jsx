@@ -107,6 +107,27 @@ export default function LoginPage() {
             Register
           </Link>
         </p>
+
+        <div className="pt-3 border-t border-slate-100 space-y-2">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Quick-Fill Role Email</p>
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              ['Citizen', 'citizen@sentinel.demo'],
+              ['Issuer', 'issuer@sentinel.demo'],
+              ['Verifier', 'verifier@sentinel.demo'],
+              ['Admin', 'admin@sentinel.demo'],
+            ].map(([label, mail]) => (
+              <button
+                key={mail}
+                type="button"
+                onClick={() => setEmail(mail)}
+                className="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:border-[#0D9488] hover:text-[#0D9488]"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   )

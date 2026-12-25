@@ -10,44 +10,54 @@ import {
   Shield,
   User,
   X,
+  Sparkles,
+  PlayCircle,
+  LogIn,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
 function getNavForRole(isAuthenticated, role) {
   if (!isAuthenticated) {
     return [
-      { path: '/', label: 'Home', icon: Home },
-      { path: '/verify', label: 'Verify Proof', icon: ShieldCheck },
+      { path: '/', label: 'Dashboard', icon: Home },
+      { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
+      { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
+      { path: '/demo', label: 'Demo Walkthrough', icon: PlayCircle },
+      { path: '/login', label: 'Sign In', icon: LogIn },
     ]
   }
   if (role === 'citizen') {
     return [
       { path: '/wallet', label: 'My Wallet', icon: Wallet },
-      { path: '/verify', label: 'Verify Proof', icon: ShieldCheck },
-      { path: '/assistant', label: 'Checklist Assistant', icon: Bot },
+      { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
+      { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
+      { path: '/assistant', label: 'AI Checklist', icon: Bot },
     ]
   }
   if (role === 'issuer') {
     return [
       { path: '/issuer', label: 'Issuer Console', icon: Building2 },
-      { path: '/verify', label: 'Verify Proof', icon: ShieldCheck },
+      { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
+      { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
     ]
   }
   if (role === 'verifier') {
     return [
       { path: '/verifier', label: 'Verifier Console', icon: ShieldCheck },
-      { path: '/verify', label: 'Verify Proof', icon: ShieldCheck },
+      { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
+      { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
     ]
   }
   if (role === 'platform_admin') {
     return [
       { path: '/admin', label: 'Admin Console', icon: Settings2 },
-      { path: '/verify', label: 'Verify Proof', icon: ShieldCheck },
+      { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
+      { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
     ]
   }
   return [
-    { path: '/', label: 'Home', icon: Home },
-    { path: '/verify', label: 'Verify Proof', icon: ShieldCheck },
+    { path: '/', label: 'Dashboard', icon: Home },
+    { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
   ]
 }
 
