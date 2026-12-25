@@ -1,6 +1,7 @@
 import { useAuth } from '../context/AuthContext'
 import React, { useEffect, useState } from 'react'
-import { Wallet, FileUp, ShieldCheck, Trash2, Download, Check, X, QrCode, AlertCircle, Clock, Share2, Copy } from 'lucide-react'
+import { Wallet, FileUp, ShieldCheck, Trash2, Download, Check, X, QrCode, AlertCircle, Clock, Share2, Copy, Camera, CheckCircle2 } from 'lucide-react'
+import LiveAiDocScanner from '../components/ui/LiveAiDocScanner'
 import {
   getWalletVCs,
   listMyDocuments,
@@ -25,7 +26,9 @@ export default function WalletPage() {
   const [history, setHistory] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [uploading, setUploading] = useState(false)
+  const [aiCamOpen, setAiCamOpen] = useState(false)
   const [activeQR, setActiveQR] = useState(null)
   const [qrStatus, setQrStatus] = useState(null)
   const [shareTarget, setShareTarget] = useState(null)
@@ -73,16 +76,47 @@ export default function WalletPage() {
     if (!file) return
     setUploading(true)
     setError('')
+    setNotice('')
     try {
       const fd = new FormData()
       fd.append('file', file)
       await uploadDocument(fd)
+      setNotice(`Encrypted & saved "${file.name}" to your vault.`)
       await refresh()
     } catch (err) {
       setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Upload failed')
     } finally {
       setUploading(false)
       e.target.value = ''
+    }
+  }
+
+  const handleAiCameraUpload = async (aiData, dataUrl) => {
+    setAiCamOpen(false)
+    setUploading(true)
+    setError('')
+    setNotice('')
+    try {
+      const res = await fetch(dataUrl)
+      const blob = await res.blob()
+      const slug = String(aiData?.document_type || 'scanned-document')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || 'scanned-document'
+      const filename = `${slug}-${Date.now().toString().slice(-5)}.jpg`
+      const file = new File([blob], filename, { type: 'image/jpeg' })
+      const fd = new FormData()
+      fd.append('file', file)
+      fd.append('title', String(aiData?.extracted_summary?.title || aiData?.document_type || filename))
+      fd.append('document_type', slug)
+      await uploadDocument(fd)
+      setNotice(`AI Camera scanned & encrypted "${aiData?.document_type || 'Document'}" (${aiData?.level || 'LOW'} risk · ${aiData?.risk_percent ?? 0}%). Ready to share via 1× QR!`)
+      await refresh()
+    } catch (err) {
+      setError(err.response?.data?.error?.message || err.response?.data?.detail || 'AI camera upload failed')
+    } finally {
+      setUploading(false)
     }
   }
 
@@ -230,12 +264,30 @@ export default function WalletPage() {
           </p>
           {auth?.user?.did && <p className="text-xs font-mono text-slate-500 mt-1 break-all">Your DID: {auth.user.did}</p>}
         </div>
-        <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] cursor-pointer">
-          <FileUp className="w-4 h-4" />
-          {uploading ? 'Encrypting & Uploading...' : 'Upload Document'}
-          <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.ppt,.pptx,.doc,.docx" className="hidden" onChange={handleUpload} disabled={uploading} />
-        </label>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => setAiCamOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0D9488] text-white text-sm font-bold hover:bg-teal-700 disabled:opacity-60 transition-colors"
+          >
+            <Camera className="w-4 h-4" /> Scan &amp; Upload (AI Camera)
+          </button>
+          <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] cursor-pointer">
+            <FileUp className="w-4 h-4" />
+            {uploading ? 'Encrypting & Uploading...' : 'Upload Document'}
+            <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.ppt,.pptx,.doc,.docx" className="hidden" onChange={handleUpload} disabled={uploading} />
+          </label>
+        </div>
       </div>
+      <LiveAiDocScanner open={aiCamOpen} onClose={() => setAiCamOpen(false)} onResult={handleAiCameraUpload} />
+
+      {notice && (
+        <div role="status" className="flex items-center gap-2 p-3 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-sm">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">
