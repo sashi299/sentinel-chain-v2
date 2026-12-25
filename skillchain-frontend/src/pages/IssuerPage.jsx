@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Building2, AlertCircle, CheckCircle2, Ban, Copy, Check, Camera, ShieldCheck, ShieldAlert, X, Loader2 } from 'lucide-react'
+import { Building2, AlertCircle, CheckCircle2, Ban, Copy, Check, Camera, ShieldCheck, ShieldAlert, X, Loader2, Download } from 'lucide-react'
 import { listSchemas, listIssuedVCs, issueVC, revokeVC, redeemIssuerPresentation } from '../services/sentinelService'
 import QrCameraModal from '../components/ui/QrCameraModal'
 
@@ -39,6 +39,67 @@ export default function IssuerPage() {
   const [submitting, setSubmitting] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [scanModal, setScanModal] = useState(null)
+
+  const handleDownloadProofReceipt = (scanData) => {
+    const receipt = {
+      type: 'SentinelChainVerifiedProofReceipt',
+      verified_at: new Date().toISOString(),
+      outcome: scanData.verification?.outcome || 'UNKNOWN',
+      reason: scanData.verification?.reason || '',
+      issuer_name: scanData.issuer_name || '',
+      schema_id: scanData.schema_id || '',
+      credential_id: scanData.credential_id || null,
+      disclosed_claims: scanData.disclosed_claims || {},
+      hashes: {
+        token_sha256_hash: scanData.token_sha256_hash || null,
+        transfer_payload_sha256: scanData.transfer_payload_sha256 || null,
+        commitment_hash: scanData.commitment_hash || null,
+        source_document_sha256: scanData.source_document_sha256 || null,
+      },
+      hash_integrity_verified: Boolean(scanData.hash_integrity_verified),
+      replay_protection: 'single_use_consumed',
+      privacy_note: 'Raw citizen PDF is never transmitted inside 1x QR (Share Proof, Not Your PDF).',
+    }
+    const blob = new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `sentinel-proof-${String(scanData.token_sha256_hash || Date.now()).slice(0, 12)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleDownloadProofReport = (scanData) => {
+    const lines = [
+      'SENTINEL CHAIN — VERIFIED 1x QR PROOF REPORT',
+      '============================================',
+      `Verified At : ${new Date().toLocaleString()}`,
+      `Outcome     : ${scanData.verification?.outcome || 'UNKNOWN'}`,
+      `Reason      : ${scanData.verification?.reason || ''}`,
+      `Issuer      : ${scanData.issuer_name || ''}`,
+      `Schema      : ${scanData.schema_id || ''}`,
+      `Cred ID     : ${scanData.credential_id || 'N/A (Uploaded Document Proof)'}`,
+      '',
+      'APPROVED DISCLOSED DETAILS:',
+      ...Object.entries(scanData.disclosed_claims || {}).map(([k, v]) => `  - ${k}: ${String(v)}`),
+      '',
+      'CRYPTOGRAPHIC HASHES:',
+      `  Token SHA-256  : ${scanData.token_sha256_hash || '—'}`,
+      `  Claims SHA-256 : ${scanData.transfer_payload_sha256 || '—'}`,
+      `  Commitment     : ${scanData.commitment_hash || '—'}`,
+      `  Doc SHA-256    : ${scanData.source_document_sha256 || '—'}`,
+      '',
+      'Status: Consumed (0 uses remaining - replay blocked)',
+      'Note  : Raw citizen PDF is kept private in citizen vault (DPDP data minimisation).',
+    ]
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `sentinel-proof-${String(scanData.token_sha256_hash || Date.now()).slice(0, 12)}.txt`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   const handleIssuerQrScan = useCallback(async (rawValue) => {
     setCameraOpen(false)
@@ -238,7 +299,27 @@ export default function IssuerPage() {
                 </div>
               )}
 
-              <div className="flex justify-end pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!scanModal.loading && scanModal.data && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadProofReport(scanModal.data)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Download Report (.txt)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadProofReceipt(scanModal.data)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Proof JSON
+                      </button>
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setScanModal(null)}
