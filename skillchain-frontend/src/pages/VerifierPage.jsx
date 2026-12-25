@@ -49,7 +49,14 @@ export default function VerifierPage() {
     }
   }
 
-  useEffect(() => { load() }, [])
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const tokenParam = params.get('token')
+    if (tokenParam) {
+      setTokenInput(tokenParam.trim())
+    }
+    load()
+  }, [])
 
   const handleRequest = async (e) => {
     e.preventDefault()

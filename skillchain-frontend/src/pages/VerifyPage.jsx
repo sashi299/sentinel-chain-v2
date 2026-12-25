@@ -11,6 +11,7 @@ function outcomeBadgeClass(outcome) {
 
 export default function VerifyPage() {
   const [credentialId, setCredentialId] = useState('')
+  const [qrToken, setQrToken] = useState('')
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
@@ -38,6 +39,10 @@ export default function VerifyPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const idParam = params.get('id')
+    const tokenParam = params.get('token')
+    if (tokenParam) {
+      setQrToken(tokenParam.trim())
+    }
     if (idParam) {
       setCredentialId(idParam)
       runVerify(idParam)
@@ -90,6 +95,24 @@ export default function VerifyPage() {
           </Link>
         </div>
       </div>
+
+      {qrToken && (
+        <div className="bg-teal-50 border border-teal-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <p className="text-sm font-bold text-teal-900">1× QR Presentation Token Detected</p>
+            <p className="text-xs text-teal-800">
+              For privacy and replay protection, presentation tokens must be redeemed by the authorized verifier organization in the Verifier Console.
+            </p>
+            <p className="text-[11px] font-mono text-teal-700 truncate">{qrToken}</p>
+          </div>
+          <Link
+            to={`/verifier?token=${encodeURIComponent(qrToken)}`}
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0D9488] text-white text-xs font-semibold hover:bg-teal-700 transition-colors"
+          >
+            Redeem in Verifier Console <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-center gap-2">

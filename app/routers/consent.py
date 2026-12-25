@@ -22,7 +22,7 @@ from app.models.audit_log import AuditLog
 from app.models.consent import PresentationToken, VerificationRequest
 from app.models.user import User
 from app.models.verifiable_credential import VerifiableCredential
-from app.services.qr_service import generate_qr
+from app.services.qr_service import generate_qr_from_url
 from app.services.vc_service import verify_credential
 
 router = APIRouter(prefix="/api/consent", tags=["consent"])
@@ -178,7 +178,7 @@ async def approve_request(request_id: str, body: ApproveRequestBody, user: User 
 
     # QR contains ONLY an opaque short-lived reference URL (ZERO personal data!).
     qr_payload = f"{settings.FRONTEND_URL.rstrip('/')}/verify?token={raw_token}"
-    qr_b64 = generate_qr(qr_payload)
+    qr_b64 = generate_qr_from_url(qr_payload)
 
     await AuditLog(
         action="CONSENT_APPROVED",
