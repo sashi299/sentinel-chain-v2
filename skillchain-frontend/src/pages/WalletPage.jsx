@@ -28,6 +28,7 @@ export default function WalletPage() {
   const [shareClaims, setShareClaims] = useState([])
   const [shareTtl, setShareTtl] = useState(10)
   const [copied, setCopied] = useState(false)
+  const [copiedCredId, setCopiedCredId] = useState('')
   const [selectedClaimsMap, setSelectedClaimsMap] = useState({})
   const [selectedCredMap, setSelectedCredMap] = useState({})
 
@@ -117,6 +118,16 @@ export default function WalletPage() {
       await refresh()
     } catch (err) {
       setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Could not generate 1× QR code.')
+    }
+  }
+
+  const handleCopyCredId = async (id) => {
+    try {
+      await navigator.clipboard.writeText(id)
+      setCopiedCredId(id)
+      setTimeout(() => setCopiedCredId(''), 1800)
+    } catch {
+      setError('Copy failed — please copy manually.')
     }
   }
 
@@ -308,45 +319,34 @@ export default function WalletPage() {
                   <div key={vc.credential_id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 shadow-sm">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="text-sm font-bold text-[#0F172A]">{vc.schema_id}</p>
+                        <p className="text-sm font-bold text-[#0F172A]">{vc.claims?.program || vc.claims?.scholarship_program || vc.claims?.course_name || vc.schema_id}</p>
                         <p className="text-xs text-slate-500">Issuer: {vc.issuer_name}</p>
                       </div>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${vc.status === 'ACTIVE' ? 'bg-blue-50 text-blue-800 border-blue-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
-                        {vc.status === 'ACTIVE' ? 'ISSUER SIGNED' : 'REVOKED'}
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border shrink-0 ${vc.status === 'ACTIVE' ? 'bg-blue-50 text-blue-800 border-blue-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                        {vc.status === 'ACTIVE' ? 'VERIFIED' : 'REVOKED'}
                       </span>
                     </div>
-                    <dl className="text-xs grid grid-cols-2 gap-1.5 bg-slate-50 p-3 rounded-lg border border-slate-100">
+                    <dl className="text-xs grid grid-cols-2 gap-x-3 gap-y-1.5 bg-slate-50 p-3 rounded-lg border border-slate-100">
                       {Object.entries(vc.claims || {}).map(([k, v]) => (
                         <React.Fragment key={k}>
-                          <dt className="text-slate-500 font-medium">{k}</dt>
-                          <dd className="text-slate-900 font-semibold truncate">{String(v)}</dd>
+                          <dt className="text-slate-500 font-medium capitalize">{k.replace(/_/g, ' ')}</dt>
+                          <dd className="text-slate-900 font-semibold break-words">{String(v)}</dd>
                         </React.Fragment>
                       ))}
                     </dl>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                      <span>Chain: <strong>{vc.chain_status}</strong></span>
-                      {vc.explorer_url && (
-                        <a href={vc.explorer_url} target="_blank" rel="noreferrer" className="text-[#0D9488] underline font-semibold">
-                          Amoy Explorer
-                        </a>
-                      )}
-                      <span>·</span>
-                      <span>Signing: <strong>{vc.signing_mode}</strong></span>
-                      {vc.pqc_signed && (
-                        <span className="bg-teal-50 text-teal-800 border border-teal-200 px-1.5 py-0.5 rounded font-bold">
-                          PQC: ML-DSA-44
-                        </span>
-                      )}
-                      {vc.is_demo && <span className="bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-bold">DEMO</span>}
-                    </div>
-                    {vc.commitment_hash && (
-                      <p className="text-[10px] text-slate-500 break-all font-mono">
-                        Commitment: {vc.commitment_hash.slice(0, 26)}…
-                        {vc.source_document_sha256 ? ` · Doc SHA-256: ${vc.source_document_sha256.slice(0, 16)}…` : ''}
-                      </p>
-                    )}
-                    {vc.status === 'ACTIVE' && (
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+                    <p className="text-[11px] text-slate-500 font-mono break-all">
+                      ID: <span className="text-slate-700">{vc.credential_id}</span>
+                    </p>
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCredId(vc.credential_id)}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors"
+                      >
+                        {copiedCredId === vc.credential_id ? <Check className="w-3.5 h-3.5 text-teal-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedCredId === vc.credential_id ? 'Copied' : 'Copy ID'}
+                      </button>
+                      {vc.status === 'ACTIVE' && (
                         <button
                           type="button"
                           onClick={() => openSharePicker(vc)}
@@ -354,8 +354,8 @@ export default function WalletPage() {
                         >
                           <Share2 className="w-3.5 h-3.5" /> Share (1× QR)
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -384,16 +384,11 @@ export default function WalletPage() {
                         </span>
                       </div>
                       <p className="text-xs text-slate-500">
-                        Type: <strong>{doc.classification}</strong> ({Math.round((doc.classification_confidence || 0) * 100)}%) · Encryption: <strong>{doc.encryption_algorithm || 'AES-256-GCM'}</strong> · OCR: {doc.ocr_provider}
+                        Encryption: <strong>{doc.encryption_algorithm || 'AES-256-GCM'}</strong> · Size: {Math.max(1, Math.round((doc.size_bytes || 0) / 1024))} KB
                       </p>
                       <p className="text-[10px] text-slate-500 font-mono break-all">
-                        SHA-256: {doc.sha256_hash} · Heuristic anomaly score: {doc.anomaly_score ?? 0} (review only) · Forgery ML: {doc.advanced_forgery_detection}
+                        SHA-256: {doc.sha256_hash}
                       </p>
-                      {doc.anomaly_flags?.length > 0 && (
-                        <p className="text-xs text-amber-700">
-                          Flags (for human review only): {doc.anomaly_flags.map((f) => f.code).join(', ')}
-                        </p>
-                      )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {doc.download_available !== false ? (

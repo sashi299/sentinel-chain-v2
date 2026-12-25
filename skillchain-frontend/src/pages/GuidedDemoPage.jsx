@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { PlayCircle, CheckCircle2, AlertCircle, RotateCcw, Loader2, Shield, ArrowRight, UserCheck, Building2, Wallet } from 'lucide-react'
 import api from '../services/api'
+import { isFirebaseMode } from '../services/firebaseClient'
 import { useAuth } from '../context/AuthContext'
 
 const STEP_LABELS = [
@@ -40,7 +42,47 @@ startxref
   return new File([minimalPdf], 'guided_demo_degree.pdf', { type: 'application/pdf' })
 }
 
+function CloudGuidedDemo() {
+  return (
+    <div className="max-w-3xl mx-auto space-y-6 pb-12 pt-2">
+      <div className="bg-white border border-slate-200 rounded-2xl p-8 shadow-sm space-y-4">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-xs font-semibold">
+          <PlayCircle className="w-4 h-4" /> Live Cloud Walkthrough
+        </div>
+        <h1 className="text-2xl lg:text-3xl font-extrabold text-[#0F172A]">Try Sentinel Chain Step by Step</h1>
+        <p className="text-sm text-slate-600 leading-relaxed">
+          On the live website, every role runs in its own isolated account for security. Sign in with each role below to test the full flow end-to-end:
+        </p>
+        <ol className="space-y-3 text-sm text-slate-700 pt-2">
+          <li className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <strong className="text-[#0F172A]">1. Issuer</strong> — Sign in at <Link to="/login" className="text-[#0D9488] font-semibold underline">/login</Link> as <code>issuer@sentinel.demo</code>, fill the form, and click <strong>Approve &amp; Sign Credential</strong>.
+          </li>
+          <li className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <strong className="text-[#0F172A]">2. Citizen</strong> — Sign in as <code>citizen@sentinel.demo</code>, open your wallet, click <strong>Share (1× QR)</strong>, pick only the fields to reveal, and generate a scannable QR code.
+          </li>
+          <li className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <strong className="text-[#0F172A]">3. Anyone / Verifier</strong> — Open the QR link on <Link to="/verify" className="text-[#0D9488] font-semibold underline">/verify</Link> to see <strong>VALID</strong> with only approved fields and SHA-256 transfer hashes. Open it a 2nd time to confirm replay blocking.
+          </li>
+        </ol>
+        <div className="flex flex-wrap gap-3 pt-2">
+          <Link to="/login" className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0D9488] text-white text-sm font-bold hover:bg-teal-700">
+            Open Sign In <ArrowRight className="w-4 h-4" />
+          </Link>
+          <Link to="/verify" className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F]">
+            Verify a Proof / QR
+          </Link>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function GuidedDemoPage() {
+  if (isFirebaseMode()) return <CloudGuidedDemo />
+  return <LocalGuidedDemo />
+}
+
+function LocalGuidedDemo() {
   const auth = useAuth()
   const [step, setStep] = useState(0)
   const [busy, setBusy] = useState(false)

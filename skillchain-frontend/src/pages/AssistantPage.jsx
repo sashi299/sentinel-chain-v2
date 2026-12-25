@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Bot, Download, AlertCircle, Info } from 'lucide-react'
 import { listWorkflows, generateChecklist } from '../services/sentinelService'
 import { useAuth } from '../context/AuthContext'
@@ -61,7 +62,7 @@ export default function AssistantPage() {
           <Bot className="w-6 h-6 text-[#0D9488]" /> AI Checklist Assistant
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Uses <strong>Gemini AI</strong> when <code>GEMINI_API_KEY</code> is configured server-side; otherwise checks your opt-in metadata with deterministic deduplicated rules.
+          Generate a personalized document and credential preparation checklist from your opted-in wallet metadata.
         </p>
       </div>
 
@@ -106,9 +107,15 @@ export default function AssistantPage() {
             <span>Allow reading my uploaded document <strong>classification metadata only</strong> (never raw contents).</span>
           </label>
         </div>
-        <button type="submit" disabled={!auth?.isAuthenticated || loading} className="px-5 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] disabled:opacity-50">
-          {!auth?.isAuthenticated ? 'Sign in as Citizen to Run' : loading ? 'Generating...' : 'Generate Checklist'}
-        </button>
+        {auth?.isAuthenticated ? (
+          <button type="submit" disabled={loading} className="px-5 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold hover:bg-[#1E3A5F] disabled:opacity-50">
+            {loading ? 'Generating...' : 'Generate Checklist'}
+          </button>
+        ) : (
+          <Link to="/login" className="inline-flex items-center px-5 py-2.5 rounded-lg bg-[#0D9488] text-white text-sm font-semibold hover:bg-teal-700">
+            Sign In as Citizen to Run
+          </Link>
+        )}
       </form>
 
       {checklist && (

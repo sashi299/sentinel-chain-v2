@@ -22,7 +22,9 @@ export default function Navbar({ onToggleSidebar = () => {} }) {
           <span>SENTINEL CHAIN</span>
         </Link>
         <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700 px-2.5 py-1 rounded-md border border-slate-200">
-          {auth?.isAuthenticated ? `${auth.canonicalRole?.replace('_', ' ')} Workspace` : 'Zero PII · 1× QR Proof'}
+          {auth?.isAuthenticated
+            ? `${String(auth.canonicalRole || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())} Workspace`
+            : 'Share Proof · 1× QR'}
         </span>
       </div>
 

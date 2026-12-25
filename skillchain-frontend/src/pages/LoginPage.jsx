@@ -49,7 +49,7 @@ export default function LoginPage() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-[#0F172A]">Sign in to Sentinel Chain</h1>
-            <p className="text-xs text-slate-500">Role-based authentication (Firebase Auth / FastAPI JWT)</p>
+            <p className="text-xs text-slate-500">Sign in to access your role-specific workspace</p>
           </div>
         </div>
 

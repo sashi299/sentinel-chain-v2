@@ -53,11 +53,11 @@ const Footer = () => (
       <div>
         <div className="text-sm font-extrabold tracking-tight text-[#0F172A]">SENTINEL CHAIN</div>
         <p className="text-xs text-slate-500 mt-0.5">
-          Your Identity. Your Documents. Your Trust. — Independent prototype; DigiLocker is optional (Mock/Sandbox).
+          Share Proof, Not Your PDF. Encrypted documents &amp; one-time QR verification.
         </p>
       </div>
       <p className="text-[11px] text-slate-500 font-medium">
-        Hybrid Ed25519 + ML-DSA-44 (NIST FIPS 204 PQC) · Encrypted Vault · Polygon Amoy (80002) Ready
+        AES-256-GCM Encrypted Vault · SHA-256 Salted Commitments · Replay-Protected 1× QR
       </p>
     </div>
   </footer>

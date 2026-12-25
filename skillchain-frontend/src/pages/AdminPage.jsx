@@ -10,15 +10,16 @@ import {
 } from '../services/sentinelService'
 
 function formatSafeDate(val) {
-  if (!val) return 'Just now'
+  if (!val) return 'Legacy record'
   const d = new Date(val)
-  return Number.isNaN(d.getTime()) ? 'Recorded' : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? 'Legacy record' : d.toLocaleString()
 }
 
 export default function AdminPage() {
   const [orgs, setOrgs] = useState([])
   const [users, setUsers] = useState([])
   const [logs, setLogs] = useState([])
+  const [userSearch, setUserSearch] = useState('')
   const [health, setHealth] = useState(null)
   const [connectors, setConnectors] = useState([])
   const [loading, setLoading] = useState(false)
@@ -185,18 +186,29 @@ export default function AdminPage() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-lg font-bold text-[#0F172A] flex items-center gap-2">
-          <Users className="w-5 h-5 text-[#0D9488]" /> Registered Accounts ({users.length})
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-[#0F172A] flex items-center gap-2">
+            <Users className="w-5 h-5 text-[#0D9488]" /> Registered Accounts ({users.length})
+          </h2>
+          <input
+            type="search"
+            placeholder="Filter accounts..."
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-52"
+            value={userSearch}
+            onChange={(e) => setUserSearch(e.target.value)}
+          />
+        </div>
         <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
-          {users.map((u) => (
+          {users
+            .filter((u) => !userSearch.trim() || `${u.name} ${u.email} ${u.role}`.toLowerCase().includes(userSearch.toLowerCase()))
+            .map((u) => (
             <div key={u.id || u.email} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="font-bold text-slate-900">{u.name}</span>
                 <span className="text-slate-500 ml-2">{u.email}</span>
               </div>
               <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border bg-slate-50 text-slate-700 border-slate-200">
-                {u.role}
+                {String(u.role || '').replace(/_/g, ' ')}
               </span>
             </div>
           ))}

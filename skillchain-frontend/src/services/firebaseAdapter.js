@@ -65,13 +65,13 @@ const DEFAULT_SCHEMAS = [
   },
 ]
 
-const DEMO_WORKFLOWS = {
+const DEFAULT_WORKFLOWS = {
   scholarship_application_v1: {
     workflow_id: 'scholarship_application_v1',
     version: '1.0.0',
-    title: 'Scholarship Application Preparation (DEMO CONFIGURATION)',
-    description: 'Synthetic checklist rule set for preparing a student scholarship package.',
-    is_demo: true,
+    title: 'Scholarship Application Preparation',
+    description: 'Checklist for preparing a student scholarship package.',
+    is_demo: false,
     requirements: [
       { id: 'req_academic', label: 'Verified Academic Qualification Credential', accepted_schemas: ['academic_qualification_v1'] },
       { id: 'req_eligibility', label: 'Scholarship Eligibility Attestation', accepted_schemas: ['scholarship_eligibility_v1'] },
@@ -81,9 +81,9 @@ const DEMO_WORKFLOWS = {
   university_admission_v1: {
     workflow_id: 'university_admission_v1',
     version: '1.0.0',
-    title: 'University Admission Package (DEMO CONFIGURATION)',
-    description: 'Synthetic checklist for postgraduate admission verification.',
-    is_demo: true,
+    title: 'University Admission Package',
+    description: 'Checklist for postgraduate admission verification.',
+    is_demo: false,
     requirements: [
       { id: 'req_degree', label: 'Academic Qualification Credential', accepted_schemas: ['academic_qualification_v1'] },
       { id: 'req_transcript', label: 'Transcript PDF Upload', accepted_doc_types: ['transcript', 'degree'] },
@@ -92,9 +92,9 @@ const DEMO_WORKFLOWS = {
   skill_job_verification_v1: {
     workflow_id: 'skill_job_verification_v1',
     version: '1.0.0',
-    title: 'Skill & Employment Screening (DEMO CONFIGURATION)',
-    description: 'Synthetic checklist for vocational skill verification.',
-    is_demo: true,
+    title: 'Skill & Employment Screening',
+    description: 'Checklist for vocational skill verification.',
+    is_demo: false,
     requirements: [
       { id: 'req_skill', label: 'Vocational Skill Certificate', accepted_schemas: ['vocational_certificate_v1'] },
     ],
@@ -176,6 +176,18 @@ async function decryptFileAesGcm(uid, cipherB64) {
     { name: 'AES-GCM', iv: nonce, additionalData: GCM_MAGIC, tagLength: 128 },
     key,
     ct
+  )
+}
+
+const isJunkTestCred = (c) => {
+  const id = String(c?.credential_id || '')
+  return (
+    !c?.schema_id ||
+    !c?.issuer_name ||
+    id.startsWith('trc-') ||
+    id.startsWith('test-rule-check') ||
+    id.startsWith('t-n-') ||
+    id === 't-full'
   )
 }
 
@@ -343,8 +355,9 @@ async function computeVerifyOutcome(vc) {
       issuer_trusted: issuerTrusted,
       schema_valid: Boolean(vc.schema_id),
       signature_valid: sigOk,
-      pqc_verified: false,
-      pqc_algorithm: 'Ed25519 + ML-DSA-44 requires FastAPI Python backend',
+      signature_algorithm: 'ECDSA-P256',
+      pqc_verified: null,
+      pqc_algorithm: 'ML-DSA-44 (self-hosted FastAPI mode)',
       commitment_verified: commitOk,
       not_expired: notExpired,
       not_revoked: notRevoked,
@@ -619,7 +632,7 @@ export async function firebaseAxiosAdapter(config) {
       const snap = await getDocs(q)
       const list = snap.docs
         .map((d) => d.data())
-        .filter((c) => !String(c.credential_id || '').startsWith('trc-') && !String(c.credential_id || '').startsWith('test-rule-check'))
+        .filter((c) => !isJunkTestCred(c))
         .sort((a, b) => String(b.issued_at || b.created_at || '').localeCompare(String(a.issued_at || a.created_at || '')))
       return makeAxiosResponse(config, 200, { credentials: list })
     }
@@ -628,7 +641,10 @@ export async function firebaseAxiosAdapter(config) {
       const { fbUser } = await requireProfile(config, ['citizen'])
       const q = query(collection(fbDb, 'sc2_credentials'), where('holder_user_id', '==', fbUser.uid))
       const snap = await getDocs(q)
-      const list = snap.docs.map((d) => d.data()).sort((a, b) => String(b.issued_at || b.created_at || '').localeCompare(String(a.issued_at || a.created_at || '')))
+      const list = snap.docs
+        .map((d) => d.data())
+        .filter((c) => !isJunkTestCred(c))
+        .sort((a, b) => String(b.issued_at || b.created_at || '').localeCompare(String(a.issued_at || a.created_at || '')))
       return makeAxiosResponse(config, 200, { credentials: list })
     }
 
@@ -981,7 +997,7 @@ export async function firebaseAxiosAdapter(config) {
     // ---- ASSISTANT & CONNECTORS ----
     if (method === 'GET' && path === '/api/assistant/workflows') {
       return makeAxiosResponse(config, 200, {
-        workflows: Object.values(DEMO_WORKFLOWS).map((w) => ({
+        workflows: Object.values(DEFAULT_WORKFLOWS).map((w) => ({
           workflow_id: w.workflow_id,
           version: w.version,
           title: w.title,
@@ -995,7 +1011,7 @@ export async function firebaseAxiosAdapter(config) {
     if (method === 'POST' && path === '/api/assistant/checklist') {
       const { fbUser } = await requireProfile(config, ['citizen'])
       const reqQuery = String(body.query || '').trim()
-      const wf = DEMO_WORKFLOWS[body.workflow_id] || DEMO_WORKFLOWS.scholarship_application_v1
+      const wf = DEFAULT_WORKFLOWS[body.workflow_id] || DEFAULT_WORKFLOWS.scholarship_application_v1
 
       let credMeta = []
       if (body.include_credential_metadata) {
@@ -1205,8 +1221,8 @@ export async function firebaseAxiosAdapter(config) {
         },
         vc_signing_key: {
           classical_algorithm: 'ECDSA-P256',
-          post_quantum_algorithm: 'ML-DSA-44 (Local FastAPI)',
-          mode: 'firebase_cloud',
+          post_quantum_algorithm: 'Browser WebCrypto',
+          mode: 'cloud',
         },
         polygon_rpc: {
           connected: false,

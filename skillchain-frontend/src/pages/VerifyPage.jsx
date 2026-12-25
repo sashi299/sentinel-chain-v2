@@ -126,7 +126,7 @@ export default function VerifyPage() {
         </div>
         <h1 className="text-2xl lg:text-3xl font-extrabold text-[#0F172A]">Verify an Issued Credential</h1>
         <p className="text-sm text-slate-600 leading-relaxed">
-          Performs live server-side verification against the authorized issuer registry, schema rules, hybrid <strong>Ed25519 + ML-DSA-44 (NIST FIPS 204)</strong> signatures, salted commitment hash, expiry, and revocation status.
+          Performs live verification against the authorized issuer registry, schema rules, digital signature, salted SHA-256 commitment hash, expiry, and revocation status.
         </p>
 
         <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-3 pt-2">
@@ -256,8 +256,7 @@ export default function VerifyPage() {
             {[
               ['Issuer Trusted (Active Org)', checks.issuer_trusted],
               ['Schema Valid', checks.schema_valid],
-              ['Ed25519 Signature Valid', checks.signature_valid],
-              ['Post-Quantum ML-DSA-44 Valid', checks.pqc_verified],
+              [checks.signature_algorithm ? `Signature Valid (${checks.signature_algorithm})` : 'Digital Signature Valid', checks.signature_valid],
               ['Salted Commitment Verified', checks.commitment_verified],
               ['Not Expired', checks.not_expired],
               ['Not Revoked', checks.not_revoked],
@@ -274,6 +273,11 @@ export default function VerifyPage() {
               </div>
             ))}
           </div>
+          {checks.pqc_verified === true && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-xs font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Post-Quantum ML-DSA-44 Verified
+            </div>
+          )}
 
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">

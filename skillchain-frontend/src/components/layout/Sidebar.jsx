@@ -130,7 +130,7 @@ export default function Sidebar({ isOpen = false, onClose = () => {} }) {
           </div>
         ) : (
           <p className="text-[11px] text-slate-400 px-1 leading-snug">
-            Share Proof, Not Your PDF · Zero PII On-Chain
+            Share Proof, Not Your PDF
           </p>
         )}
       </div>

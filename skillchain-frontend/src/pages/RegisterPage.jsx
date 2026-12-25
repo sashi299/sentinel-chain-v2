@@ -54,7 +54,7 @@ export default function RegisterPage() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-[#0F172A]">Create Account</h1>
-            <p className="text-xs text-slate-500">Use synthetic identities for local testing</p>
+            <p className="text-xs text-slate-500">Create your Citizen, Issuer, or Verifier account</p>
           </div>
         </div>
 
