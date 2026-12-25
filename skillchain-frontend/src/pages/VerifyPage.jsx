@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ShieldCheck, ShieldAlert, Search, ExternalLink, CheckCircle2, XCircle, Loader2, Info, ArrowRight, QrCode, Camera } from 'lucide-react'
 import { verifyVC, redeemPublicPresentation } from '../services/sentinelService'
@@ -21,6 +21,28 @@ export default function VerifyPage() {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const autoRedeemedTokenRef = useRef('')
+
+  const redeemTokenNow = useCallback(async (rawTok) => {
+    const clean = String(rawTok || '').trim()
+    if (!clean) return
+    setQrToken(clean)
+    setQrLoading(true)
+    setQrError('')
+    setQrResult(null)
+    try {
+      const { data } = await redeemPublicPresentation(clean)
+      setQrResult(data)
+    } catch (err) {
+      setQrError(
+        err.response?.data?.error?.message ||
+          err.response?.data?.detail ||
+          'Could not redeem this 1× QR token.'
+      )
+    } finally {
+      setQrLoading(false)
+    }
+  }, [])
 
   const runVerify = async (idToCheck) => {
     const clean = (idToCheck || '').trim()
@@ -47,32 +69,19 @@ export default function VerifyPage() {
     const idParam = params.get('id')
     const tokenParam = params.get('token')
     if (tokenParam) {
-      setQrToken(tokenParam.trim())
+      const clean = tokenParam.trim()
+      if (autoRedeemedTokenRef.current !== clean) {
+        autoRedeemedTokenRef.current = clean
+        redeemTokenNow(clean)
+      }
     }
     if (idParam) {
       setCredentialId(idParam)
       runVerify(idParam)
     }
-  }, [])
+  }, [redeemTokenNow])
 
-  const handleRevealPublicQR = async () => {
-    if (!qrToken) return
-    setQrLoading(true)
-    setQrError('')
-    setQrResult(null)
-    try {
-      const { data } = await redeemPublicPresentation(qrToken)
-      setQrResult(data)
-    } catch (err) {
-      setQrError(
-        err.response?.data?.error?.message ||
-          err.response?.data?.detail ||
-          'Could not redeem this 1× QR token.'
-      )
-    } finally {
-      setQrLoading(false)
-    }
-  }
+  const handleRevealPublicQR = () => redeemTokenNow(qrToken)
 
   const handleScannedText = useCallback((rawValue) => {
     setCameraOpen(false)
@@ -82,13 +91,15 @@ export default function VerifyPage() {
     if (raw.includes('token=')) {
       const m = raw.match(/token=([^&\s]+)/)
       if (m) {
-        setQrToken(decodeURIComponent(m[1]))
+        const tok = decodeURIComponent(m[1])
+        autoRedeemedTokenRef.current = tok
+        redeemTokenNow(tok)
         return
       }
     }
     setCredentialId(raw)
     runVerify(raw)
-  }, [])
+  }, [redeemTokenNow])
 
   const handleSubmit = (e) => {
     e.preventDefault()
@@ -96,7 +107,9 @@ export default function VerifyPage() {
     if (clean.includes('token=')) {
       const m = clean.match(/token=([^&\s]+)/)
       if (m) {
-        setQrToken(decodeURIComponent(m[1]))
+        const tok = decodeURIComponent(m[1])
+        autoRedeemedTokenRef.current = tok
+        redeemTokenNow(tok)
         return
       }
     }
@@ -158,10 +171,10 @@ export default function VerifyPage() {
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="space-y-1 min-w-0">
               <p className="text-sm font-bold text-teal-900 flex items-center gap-2">
-                <QrCode className="w-4 h-4" /> 1× QR Presentation Detected
+                <QrCode className="w-4 h-4" /> 1× QR Presentation {qrLoading ? 'Verifying…' : qrResult ? 'Verified & Consumed' : qrError ? 'Rejected / Used' : 'Detected'}
               </p>
               <p className="text-xs text-teal-800">
-                Click <strong>Reveal Shared Proof</strong> to verify and consume this one-time link (second scan is blocked with 409).
+                Single-use QR auto-verifies on scan and permanently burns the token (any 2nd scan is blocked with HTTP 409).
               </p>
               <p className="text-[11px] font-mono text-teal-700 truncate">{qrToken}</p>
             </div>
@@ -173,7 +186,7 @@ export default function VerifyPage() {
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0D9488] text-white text-xs font-bold hover:bg-teal-700 disabled:opacity-60 transition-colors"
               >
                 {qrLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                {qrLoading ? 'Verifying...' : 'Reveal Shared Proof (1×)'}
+                {qrLoading ? 'Verifying...' : 'Re-Check Token (1×)'}
               </button>
               <Link
                 to={`/verifier?token=${encodeURIComponent(qrToken)}`}

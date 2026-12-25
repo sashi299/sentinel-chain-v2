@@ -120,12 +120,12 @@ export default function VerifierPage() {
     }
   }
 
-  const handleRedeem = async (e) => {
-    e.preventDefault()
-    setError('')
-    setResult(null)
-    const tok = extractToken(tokenInput)
+  const redeemTokenDirect = useCallback(async (rawTok) => {
+    const tok = extractToken(rawTok)
     if (!tok) return
+    setError('')
+    setMessage('')
+    setResult(null)
     try {
       const { data } = await redeemPresentation(tok)
       setResult(data)
@@ -134,14 +134,19 @@ export default function VerifierPage() {
     } catch (err) {
       setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Presentation redemption failed')
     }
+  }, [])
+
+  const handleRedeem = async (e) => {
+    e.preventDefault()
+    await redeemTokenDirect(tokenInput)
   }
 
   const handleCameraScan = useCallback((raw) => {
     setCameraOpen(false)
-    setError('')
-    setTokenInput(extractToken(raw))
-    setMessage('QR scanned — click Verify Presentation to redeem.')
-  }, [])
+    const tok = extractToken(raw)
+    setTokenInput(tok)
+    redeemTokenDirect(tok)
+  }, [redeemTokenDirect])
 
   const handleCheckStatus = async (e) => {
     e.preventDefault()
@@ -260,7 +265,13 @@ export default function VerifierPage() {
             <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-sm">
               <div className="flex items-center justify-between">
                 <span className="font-bold text-[#0F172A]">Verification Result</span>
-                <span className={`px-2.5 py-0.5 rounded font-bold text-xs ${result.verification.outcome === 'VALID' ? 'bg-teal-100 text-teal-800' : 'bg-red-100 text-red-800'}`}>
+                <span className={`px-2.5 py-0.5 rounded font-bold text-xs ${
+                  result.verification.outcome === 'VALID'
+                    ? 'bg-teal-100 text-teal-800'
+                    : result.verification.outcome === 'DOCUMENT_HASH_VERIFIED'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-red-100 text-red-800'
+                }`}>
                   {result.verification.outcome}
                 </span>
               </div>
