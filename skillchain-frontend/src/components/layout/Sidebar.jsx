@@ -12,6 +12,7 @@ import {
   X,
   Sparkles,
   LogIn,
+  Scale,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
@@ -30,6 +31,7 @@ function getNavForRole(isAuthenticated, role) {
       { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
       { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
       { path: '/assistant', label: 'AI Checklist', icon: Bot },
+      { path: '/privacy', label: 'India Privacy & Acts', icon: Scale },
     ]
   }
   if (role === 'issuer') {
@@ -37,6 +39,7 @@ function getNavForRole(isAuthenticated, role) {
       { path: '/issuer', label: 'Issuer Console', icon: Building2 },
       { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
       { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
+      { path: '/privacy', label: 'India Privacy & Acts', icon: Scale },
     ]
   }
   if (role === 'verifier') {
@@ -44,6 +47,7 @@ function getNavForRole(isAuthenticated, role) {
       { path: '/verifier', label: 'Verifier Console', icon: ShieldCheck },
       { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
       { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
+      { path: '/privacy', label: 'India Privacy & Acts', icon: Scale },
     ]
   }
   if (role === 'platform_admin') {
@@ -51,6 +55,7 @@ function getNavForRole(isAuthenticated, role) {
       { path: '/admin', label: 'Admin Console', icon: Settings2 },
       { path: '/verify', label: 'Verify & Scan QR', icon: ShieldCheck },
       { path: '/fraud', label: 'AI Fraud Check', icon: Sparkles },
+      { path: '/privacy', label: 'India Privacy & Acts', icon: Scale },
     ]
   }
   return [

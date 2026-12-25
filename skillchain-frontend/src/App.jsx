@@ -18,6 +18,7 @@ import LearnerDashboard from './pages/dashboard/LearnerDashboard'
 import CertificateDetailPage from './pages/dashboard/CertificateDetailPage'
 import FraudPage from './pages/FraudPage'
 import AboutPage from './pages/AboutPage'
+import IndiaPrivacyPage from './pages/IndiaPrivacyPage'
 import ScopeRoadmapPage from './pages/ScopeRoadmapPage'
 import Navbar from './components/layout/Navbar'
 import ProtectedRoute from './components/layout/ProtectedRoute'
@@ -88,9 +89,10 @@ export default function App() {
 
   const isQrScanLink = location.pathname === '/verify' && new URLSearchParams(location.search).has('token')
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register'
+  const isPublicPrivacy = location.pathname === '/privacy'
 
-  // Require login before opening the web app (allow /login, /register, and direct 1x QR scan links)
-  if (!auth?.isAuthenticated && !isQrScanLink) {
+  // Require login before opening the web app (allow /login, /register, /privacy, and direct 1x QR scan links)
+  if (!auth?.isAuthenticated && !isQrScanLink && !isPublicPrivacy) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-[#0F172A] via-[#132238] to-[#0F293A] font-sans flex flex-col justify-center px-4 py-10">
         <Routes location={location} key={location.pathname}>
@@ -99,6 +101,17 @@ export default function App() {
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
         {!isAuthPage && null}
+      </div>
+    )
+  }
+
+  if (!auth?.isAuthenticated && isPublicPrivacy) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] font-sans flex flex-col text-[#0F172A]">
+        <main className="flex-1 px-5 py-10 w-full max-w-5xl mx-auto">
+          <IndiaPrivacyPage />
+        </main>
+        <Footer />
       </div>
     )
   }
@@ -141,6 +154,7 @@ export default function App() {
                 <Route path="/dashboard/learner" element={<AnimatedPage><ProtectedRoute role="citizen"><LearnerDashboard /></ProtectedRoute></AnimatedPage>} />
                 <Route path="/certificates/:id" element={<AnimatedPage><ProtectedRoute><CertificateDetailPage /></ProtectedRoute></AnimatedPage>} />
                 <Route path="/fraud" element={<AnimatedPage><FraudPage /></AnimatedPage>} />
+                <Route path="/privacy" element={<AnimatedPage><IndiaPrivacyPage /></AnimatedPage>} />
                 <Route path="/about" element={<AnimatedPage><AboutPage /></AnimatedPage>} />
                 <Route path="/roadmap" element={<AnimatedPage><ScopeRoadmapPage /></AnimatedPage>} />
                 <Route path="*" element={<AnimatedPage><NotFoundPage /></AnimatedPage>} />
