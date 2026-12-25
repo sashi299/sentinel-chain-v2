@@ -718,16 +718,18 @@ service cloud.firestore {
     function isValidSc2PresentationToken(data, tokenHash) {
       let allowed = [
         'presentation_id', 'token_hash', 'request_id', 'holder_user_id',
-        'verifier_org_id', 'credential_id', 'disclosed_claims', 'disclosure_mode',
-        'max_uses', 'use_count', 'revoked', 'expires_at', 'last_used_at', 'created_at'
+        'verifier_org_id', 'credential_id', 'payload_sha256_hash', 'disclosed_claims',
+        'disclosure_mode', 'max_uses', 'use_count', 'revoked', 'expires_at',
+        'last_used_at', 'created_at'
       ];
-      return data.keys().size() <= 14
+      return data.keys().size() <= 15
         && hasOnlyAllowedFields(allowed)
         && hasRequiredFields(['token_hash', 'holder_user_id', 'verifier_org_id', 'use_count', 'max_uses'])
         && data.token_hash == tokenHash
         && validStr(data.token_hash, 32, 128)
         && validStr(data.holder_user_id, 1, 128)
         && validStr(data.verifier_org_id, 1, 128)
+        && validOptStr(data, 'payload_sha256_hash', 128)
         && sc2ValidOptMap(data, 'disclosed_claims', 50)
         && data.max_uses is int && data.max_uses in [1, 5]
         && data.use_count is int && data.use_count >= 0 && data.use_count <= data.max_uses
@@ -871,21 +873,25 @@ service cloud.firestore {
     }
 
     match /sc2_presentation_tokens/{tokenHash} {
-      allow get: if (resource != null && resource.data.verifier_org_id == 'public_self_share')
+      allow get: if isAuthenticated() && (
+        resource.data.holder_user_id == request.auth.uid
         || (
-          isAuthenticated() && (
-            resource.data.holder_user_id == request.auth.uid
-            || sc2BelongsToOrg(resource.data.verifier_org_id)
-            || sc2IsAdmin()
-          )
-        );
+          resource.data.verifier_org_id in ['issuer_only_share', 'public_self_share']
+          && sc2IsActiveIssuer()
+        )
+        || (
+          !(resource.data.verifier_org_id in ['issuer_only_share', 'public_self_share'])
+          && sc2BelongsToOrg(resource.data.verifier_org_id)
+        )
+        || sc2IsAdmin()
+      );
       allow list: if sc2IsAdmin();
       allow create: if isAuthenticated()
         && isValidSc2PresentationToken(request.resource.data, tokenHash)
         && request.resource.data.holder_user_id == request.auth.uid
         && request.resource.data.use_count == 0
         && (
-          request.resource.data.verifier_org_id != 'public_self_share'
+          !(request.resource.data.verifier_org_id in ['issuer_only_share', 'public_self_share'])
           || (
             request.resource.data.max_uses == 1
             && tokenHash.matches("^[a-fA-F0-9]{64}$")
@@ -900,15 +906,17 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['use_count', 'last_used_at'])
         && (
           (
-            resource.data.use_count < resource.data.max_uses
-            && request.resource.data.use_count == resource.data.use_count + 1
-            && sc2IsActiveVerifierForOrg(resource.data.verifier_org_id)
-          )
-          || (
-            resource.data.verifier_org_id == 'public_self_share'
+            resource.data.verifier_org_id in ['issuer_only_share', 'public_self_share']
             && resource.data.max_uses == 1
             && resource.data.use_count == 0
             && request.resource.data.use_count == 1
+            && sc2IsActiveIssuer()
+          )
+          || (
+            !(resource.data.verifier_org_id in ['issuer_only_share', 'public_self_share'])
+            && resource.data.use_count < resource.data.max_uses
+            && request.resource.data.use_count == resource.data.use_count + 1
+            && sc2IsActiveVerifierForOrg(resource.data.verifier_org_id)
           )
         );
       allow delete: if false;

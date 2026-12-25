@@ -872,17 +872,19 @@ export async function firebaseAxiosAdapter(config) {
 
       const rawToken = randomToken(32)
       const tokenHash = await sha256Hex(rawToken)
+      const payloadSha256 = await sha256Hex(canonicalJson(disclosed))
       const ttlMin = Math.min(60, Math.max(1, Number(body.presentation_ttl_minutes || 10)))
       const expiresAt = new Date(Date.now() + ttlMin * 60000).toISOString()
       const presId = uuid()
       const pres = {
         presentation_id: presId,
         token_hash: tokenHash,
+        payload_sha256_hash: payloadSha256,
         holder_user_id: fbUser.uid,
-        verifier_org_id: 'public_self_share',
+        verifier_org_id: 'issuer_only_share',
         credential_id: vc.credential_id,
         disclosed_claims: disclosed,
-        disclosure_mode: 'self_shared_1x_qr',
+        disclosure_mode: 'issuer_only_hash_transfer_1x_qr',
         max_uses: 1,
         use_count: 0,
         revoked: false,
@@ -894,7 +896,7 @@ export async function firebaseAxiosAdapter(config) {
 
       const qrPayload = `SENTINEL1X:${rawToken}`
       const qrB64 = await generateQrPngBase64(qrPayload)
-      await writeAudit(fbUser.uid, 'SELF_SHARE_QR_CREATED', { approved_claims: Object.keys(disclosed), expires_at: expiresAt }, vc.credential_id, 'public_self_share')
+      await writeAudit(fbUser.uid, 'SELF_SHARE_QR_CREATED', { approved_claims: Object.keys(disclosed), payload_sha256_hash: payloadSha256, expires_at: expiresAt }, vc.credential_id, 'issuer_only_share')
 
       return makeAxiosResponse(config, 200, {
         presentation_id: presId,
@@ -930,16 +932,18 @@ export async function firebaseAxiosAdapter(config) {
 
       const rawToken = randomToken(32)
       const tokenHash = await sha256Hex(rawToken)
+      const payloadSha256 = await sha256Hex(canonicalJson(disclosed))
       const ttlMin = Math.min(60, Math.max(1, Number(body.presentation_ttl_minutes || 10)))
       const expiresAt = new Date(Date.now() + ttlMin * 60000).toISOString()
       const presId = uuid()
       const pres = {
         presentation_id: presId,
         token_hash: tokenHash,
+        payload_sha256_hash: payloadSha256,
         holder_user_id: fbUser.uid,
-        verifier_org_id: 'public_self_share',
+        verifier_org_id: 'issuer_only_share',
         disclosed_claims: disclosed,
-        disclosure_mode: 'document_self_share_1x_qr',
+        disclosure_mode: 'issuer_only_doc_hash_1x_qr',
         max_uses: 1,
         use_count: 0,
         revoked: false,
@@ -951,7 +955,7 @@ export async function firebaseAxiosAdapter(config) {
 
       const qrPayload = `SENTINEL1X:${rawToken}`
       const qrB64 = await generateQrPngBase64(qrPayload)
-      await writeAudit(fbUser.uid, 'DOCUMENT_SHARE_QR_CREATED', { document_id: docId, sha256_hash: d.sha256_hash, expires_at: expiresAt })
+      await writeAudit(fbUser.uid, 'DOCUMENT_SHARE_QR_CREATED', { document_id: docId, sha256_hash: d.sha256_hash, payload_sha256_hash: payloadSha256, expires_at: expiresAt })
 
       return makeAxiosResponse(config, 200, {
         presentation_id: presId,
@@ -960,7 +964,90 @@ export async function firebaseAxiosAdapter(config) {
         qr_code_base64: qrB64,
         disclosed_claim_keys: Object.keys(disclosed),
         disclosure_mode: pres.disclosure_mode,
+        payload_sha256_hash: payloadSha256,
         expires_at: expiresAt,
+      })
+    }
+
+    // ---- ISSUER-ONLY 1x QR REDEEM (Strictly active Issuer + Hash Integrity Check!) ----
+    if (method === 'POST' && path === '/api/consent/presentations/redeem-issuer') {
+      const { fbUser, profile } = await requireProfile(config, ['issuer'])
+      const org = await requireActiveOrg(config, profile, 'issuer')
+      const rawToken = String(body.presentation_token || '').trim()
+      if (rawToken.length < 16) throw makeAxiosError(config, 400, 'Invalid SENTINEL1X QR token.')
+      const tokenHash = await sha256Hex(rawToken)
+      const pRef = doc(fbDb, 'sc2_presentation_tokens', tokenHash)
+
+      let pres
+      await runTransaction(fbDb, async (tx) => {
+        const pSnap = await tx.get(pRef)
+        if (!pSnap.exists()) throw makeAxiosError(config, 404, 'Invalid or unknown QR token.')
+        pres = pSnap.data()
+        if (pres.verifier_org_id !== 'issuer_only_share' && pres.verifier_org_id !== 'public_self_share') {
+          throw makeAxiosError(config, 403, 'This QR is locked to a specific verifier organization.')
+        }
+        if (pres.revoked) throw makeAxiosError(config, 410, 'This QR token has been revoked.')
+        if (new Date(pres.expires_at).getTime() <= Date.now()) {
+          throw makeAxiosError(config, 410, 'This QR token has expired.')
+        }
+        if (pres.use_count >= pres.max_uses) {
+          throw makeAxiosError(config, 409, 'This 1× QR code has already been scanned (replay blocked).')
+        }
+        tx.update(pRef, { use_count: pres.use_count + 1, last_used_at: nowIso() })
+      })
+
+      const computedPayloadHash = await sha256Hex(canonicalJson(pres.disclosed_claims || {}))
+      const hashIntegrityOk = !pres.payload_sha256_hash || pres.payload_sha256_hash === computedPayloadHash
+      if (!hashIntegrityOk) {
+        throw makeAxiosError(config, 409, 'SECURITY ALERT: Transferred payload SHA-256 hash mismatch! Data may be tampered.')
+      }
+
+      await writeAudit(fbUser.uid, 'ISSUER_QR_REDEEMED', { presentation_id: pres.presentation_id, payload_sha256_hash: computedPayloadHash }, pres.credential_id || null, org.org_id)
+
+      if (!pres.credential_id) {
+        const docHash = pres.disclosed_claims?.sha256_hash || ''
+        return makeAxiosResponse(config, 200, {
+          credential_id: null,
+          verification: {
+            outcome: 'DOCUMENT_HASH_VERIFIED',
+            reason: 'Issuer-only 1× QR redeemed & SHA-256 hash integrity verified (self-uploaded file — NOT yet issuer-signed).',
+            chain_status: 'NOT_ANCHORED',
+            checks: {},
+          },
+          disclosed_claims: pres.disclosed_claims,
+          disclosure_mode: pres.disclosure_mode,
+          hash_integrity_verified: true,
+          token_sha256_hash: tokenHash,
+          transfer_payload_sha256: computedPayloadHash,
+          commitment_hash: docHash ? `0x${docHash}` : null,
+          source_document_sha256: docHash || null,
+          chain_status: 'NOT_ANCHORED',
+          schema_id: 'uploaded_document_proof',
+          issuer_name: 'Self-Uploaded Citizen Document (Unverified)',
+          valid_until: pres.expires_at,
+          uses_remaining: 0,
+        })
+      }
+
+      const vcSnap = await getDoc(doc(fbDb, 'sc2_credentials', pres.credential_id))
+      if (!vcSnap.exists()) throw makeAxiosError(config, 404, 'Referenced credential unavailable.')
+      const vc = vcSnap.data()
+      const verification = await computeVerifyOutcome(vc)
+      return makeAxiosResponse(config, 200, {
+        credential_id: vc.credential_id,
+        verification,
+        disclosed_claims: pres.disclosed_claims,
+        disclosure_mode: pres.disclosure_mode,
+        hash_integrity_verified: true,
+        token_sha256_hash: tokenHash,
+        transfer_payload_sha256: computedPayloadHash,
+        commitment_hash: vc.commitment_hash,
+        source_document_sha256: vc.source_document_sha256 || null,
+        chain_status: vc.chain_status || 'NOT_ANCHORED',
+        schema_id: vc.schema_id,
+        issuer_name: vc.issuer_name,
+        valid_until: vc.valid_until,
+        uses_remaining: 0,
       })
     }
 
@@ -976,6 +1063,9 @@ export async function firebaseAxiosAdapter(config) {
         const pSnap = await tx.get(pRef)
         if (!pSnap.exists()) throw makeAxiosError(config, 404, 'QR link is invalid or unknown.')
         pres = pSnap.data()
+        if (pres.verifier_org_id === 'issuer_only_share') {
+          throw makeAxiosError(config, 403, 'Locked QR: Only an authorized Issuer inside the Issuer Console can scan and decrypt this 1× QR.')
+        }
         if (pres.verifier_org_id !== 'public_self_share') {
           throw makeAxiosError(config, 403, 'This QR is locked to a specific verifier organization. Open it in the Verifier Console.')
         }

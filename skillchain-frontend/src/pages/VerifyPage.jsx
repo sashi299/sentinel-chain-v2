@@ -37,7 +37,7 @@ export default function VerifyPage() {
       setQrError(
         err.response?.data?.error?.message ||
           err.response?.data?.detail ||
-          'Could not redeem this 1× QR token.'
+          'Restricted QR: This 1× QR can only be scanned inside an authorized Issuer Console.'
       )
     } finally {
       setQrLoading(false)

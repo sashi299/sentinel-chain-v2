@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Building2, AlertCircle, CheckCircle2, Ban, Copy, Check, Camera, ShieldCheck, ShieldAlert, X, Loader2 } from 'lucide-react'
-import { listSchemas, listIssuedVCs, issueVC, revokeVC, redeemPublicPresentation } from '../services/sentinelService'
+import { listSchemas, listIssuedVCs, issueVC, revokeVC, redeemIssuerPresentation } from '../services/sentinelService'
 import QrCameraModal from '../components/ui/QrCameraModal'
 
 const SCHEMA_FIELDS = {
@@ -55,7 +55,7 @@ export default function IssuerPage() {
     if (!tok) return
     setScanModal({ loading: true, data: null, error: '' })
     try {
-      const { data } = await redeemPublicPresentation(tok)
+      const { data } = await redeemIssuerPresentation(tok)
       setScanModal({ loading: false, data, error: '' })
     } catch (err) {
       setScanModal({
@@ -230,7 +230,8 @@ export default function IssuerPage() {
                     </dl>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-[11px] font-mono text-slate-600 break-all space-y-1">
-                    <div>Token SHA-256: <strong className="text-slate-900">{scanModal.data.token_sha256_hash}</strong></div>
+                    <div>Transfer Mode: <strong className="text-teal-700">Issuer-Only · SHA-256 Hash Integrity Verified</strong></div>
+                    <div>Token SHA-256 (stored only as hash): <strong className="text-slate-900">{scanModal.data.token_sha256_hash}</strong></div>
                     <div>Claims SHA-256: <strong className="text-slate-900">{scanModal.data.transfer_payload_sha256}</strong></div>
                     <div>Status: <strong className="text-teal-700">Consumed (0 uses remaining · replay blocked)</strong></div>
                   </div>
